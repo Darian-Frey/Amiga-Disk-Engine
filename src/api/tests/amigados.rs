@@ -110,6 +110,10 @@ fn setup() -> Option<Setup> {
 
 /// What a run left behind.
 struct Outcome {
+    /// The run's folder, the boot folder and `out` in it: gone when the test
+    /// passes. A run that leaves no marker is not an outcome, and its folder
+    /// — the screen is in it — stays.
+    _run: Scratch,
     /// The boot folder's `out`, where the script wrote.
     out: PathBuf,
     /// Times Kickstart started: 1 for a machine that booted once.
@@ -297,6 +301,7 @@ fn run_with(
         ));
     }
     Ok(Outcome {
+        _run: Scratch(dir),
         out,
         resets,
         illegal,
@@ -380,8 +385,35 @@ fn floppy(dir: &Path, name: &str, bytes: &[u8]) -> PathBuf {
     path
 }
 
-fn scratch(name: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("ade-amigados-disks-{}-{name}", std::process::id()))
+fn scratch(name: &str) -> Scratch {
+    Scratch(std::env::temp_dir().join(format!("ade-amigados-disks-{}-{name}", std::process::id())))
+}
+
+/// A scratch folder, removed when the test that made it passes and kept when
+/// it fails, its path said, so a failure can be looked at (IMP-031).
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("kept for a look: {}", self.0.display());
+        } else {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+impl std::ops::Deref for Scratch {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for Scratch {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
 }
 
 #[test]
@@ -392,7 +424,9 @@ fn a_disk_ade_formats_does_not_boot_and_kickstart_passes_over_it() {
     // boots would never let the script run.
     let Some(setup) = setup() else { return };
     let blank = format::blank(Geometry::DD_FLOPPY, dostype(1), "Blank", WHEN).unwrap();
-    let disk = floppy(&scratch("boot"), "blank.adf", &blank);
+    let dir = scratch("boot");
+
+    let disk = floppy(&dir, "blank.adf", &blank);
 
     let outcome = run(
         &setup,
@@ -463,7 +497,9 @@ fn ade_reads_what_amigados_formats_and_writes() {
     // Workbench's own `Format` on a zeroed image, a folder, and a file copied
     // on. ADE must find no fault, and read the file back byte for byte.
     let Some(setup) = setup() else { return };
-    let disk = floppy(&scratch("write"), "zeros.adf", &vec![0u8; 901_120]);
+    let dir = scratch("write");
+
+    let disk = floppy(&dir, "zeros.adf", &vec![0u8; 901_120]);
     let data = pattern(30_000, 7);
     let commands = "SYS:System/Format DRIVE DF0: NAME Real FFS NOICONS <S:cr >NIL:\n\
                     C:MakeDir Real:Dätä\n\
@@ -506,7 +542,9 @@ fn a_disk_amigados_has_only_formatted_reads_as_blank() {
     // on the disk, then the rootblock and bitmap over it. Nothing has been
     // put on the disk, so nothing on it is data.
     let Some(setup) = setup() else { return };
-    let disk = floppy(&scratch("fresh"), "zeros.adf", &vec![0u8; 901_120]);
+    let dir = scratch("fresh");
+
+    let disk = floppy(&dir, "zeros.adf", &vec![0u8; 901_120]);
     run(
         &setup,
         "fresh",
@@ -542,7 +580,9 @@ fn amigados_writes_into_every_directory_ade_makes_on_a_dircache_disk() {
     let emptied = s.make_dir(root, b"Emptied").unwrap();
     let file = s.add_file(emptied, b"gone", b"soon deleted").unwrap();
     s.delete(file).unwrap();
-    let disk = floppy(&scratch("cached"), "cached.adf", s.bytes());
+    let dir = scratch("cached");
+
+    let disk = floppy(&dir, "cached.adf", s.bytes());
 
     let data = pattern(5_000, 3);
     let commands = "C:Copy SYS:in/data.bin Cached:top.bin\n\
@@ -592,7 +632,9 @@ fn a_blank_dircache_disk_is_laid_out_as_format_lays_it_out() {
     // the cache and bitmap identical; the rootblock differs only in its
     // datestamps, so those are compared field by field instead.
     let Some(setup) = setup() else { return };
-    let disk = floppy(&scratch("dcformat"), "zeros.adf", &vec![0u8; 901_120]);
+    let dir = scratch("dcformat");
+
+    let disk = floppy(&dir, "zeros.adf", &vec![0u8; 901_120]);
     run(
         &setup,
         "dcformat",
@@ -957,6 +999,10 @@ fn a_run_that_times_out_keeps_a_screenshot_of_the_amiga() {
     } else {
         assert!(failed.contains("no screenshot"), "{failed}");
     }
+    // Failing was the point, so what a failure keeps is not wanted.
+    let _ = fs::remove_dir_all(
+        std::env::temp_dir().join(format!("ade-amigados-{}-timeout", std::process::id())),
+    );
 }
 
 #[test]

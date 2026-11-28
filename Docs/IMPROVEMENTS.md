@@ -13,6 +13,19 @@ Effort vocabulary: trivial | small | medium | large.
 
 ## Applied
 
+### IMP-031 The emulator tests leave every run behind, passed or failed
+**Status:** applied
+**Effort:** small
+**Found:** 2026-11-24, clearing `/tmp`: 333 folders, 7.1 GB, all left by tests.
+
+**Where:** [src/api/tests/amigados.rs](../src/api/tests/amigados.rs) `run_with` and `scratch`, and [cli/tests/find.rs](../cli/tests/find.rs) `disk`.
+
+**What it did.** Each emulator run extracts Workbench into a folder of its own, and each test writes its disks into another; neither was ever removed, so a full run left some 30 folders and a few hundred megabytes, and every run more — 267 of the 333. `find`'s CLI tests cleared their folder only before using it, leaving one per test: 48. The other tests remove theirs at the end, which a failure skips, so what they leave is what a failure needs looked at — the reshape and in-place ones, during their own development.
+
+**Applied 2026-11-28.** Both folders are held by a guard that removes them when the test passes and keeps them when it fails, printing where. A run that never leaves its marker returns no outcome, so its folder — the screenshot is in it — is kept as before. The other tests already behave so and are unchanged.
+
+**Trade-offs.** The output of a passing run is gone; it was never read. A failure still keeps everything.
+
 ### IMP-030 The emulator sometimes stalls part-way through a large write to a partitioned hardfile
 **Status:** applied
 **Effort:** medium

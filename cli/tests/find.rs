@@ -32,8 +32,32 @@ fn run(args: &[&str]) -> (String, String, Option<i32>) {
     )
 }
 
+/// A disk image in a scratch folder, which goes when the test passes and is
+/// kept when it fails (IMP-031). Reads as the image's path.
+struct Disk {
+    dir: PathBuf,
+    path: PathBuf,
+}
+
+impl Drop for Disk {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("kept for a look: {}", self.dir.display());
+        } else {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+}
+
+impl std::ops::Deref for Disk {
+    type Target = std::path::Path;
+    fn deref(&self) -> &std::path::Path {
+        &self.path
+    }
+}
+
 /// A disk holding `contents` in a file named `name`, written to a scratch path.
-fn disk(tag: &str, name: &str, contents: &[u8]) -> PathBuf {
+fn disk(tag: &str, name: &str, contents: &[u8]) -> Disk {
     let dir = std::env::temp_dir().join(format!("ade-find-cli-{}-{tag}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
@@ -41,7 +65,7 @@ fn disk(tag: &str, name: &str, contents: &[u8]) -> PathBuf {
     v.add_file(name, contents);
     let path = dir.join("test.adf");
     fs::write(&path, v.build()).unwrap();
-    path
+    Disk { dir, path }
 }
 
 #[test]
