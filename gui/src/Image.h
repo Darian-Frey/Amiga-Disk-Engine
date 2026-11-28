@@ -728,13 +728,13 @@ public:
     /// Add a partition; `megabytes` 0 takes the largest unused run. On
     /// success `block` is its index.
     EditResult addPartition(const QByteArray &drive, quint32 megabytes, const QByteArray &type,
-                            const QByteArray &volume) {
+                            const QByteArray &volume, quint32 blockSize = 512) {
         const AdePartitionSpec spec{drive.constData(), megabytes,
                                     type.isEmpty() ? nullptr : type.constData(),
                                     volume.isEmpty() ? nullptr : volume.constData()};
         EditResult r;
         char *why = nullptr;
-        r.code = ade_partition_add(m_raw, &spec, &r.block, &why);
+        r.code = ade_partition_add_blocks(m_raw, &spec, blockSize, &r.block, &why);
         r.message = take(why);
         return r;
     }

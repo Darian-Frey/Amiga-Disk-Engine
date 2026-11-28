@@ -1488,6 +1488,27 @@ pub extern "C" fn ade_create_type_count() -> usize {
     ade_core::create::TYPES.len()
 }
 
+/// How many block sizes a partition can be made with (C-005).
+///
+/// # Safety
+/// None: takes nothing and returns a count.
+#[unsafe(no_mangle)]
+pub extern "C" fn ade_create_block_size_count() -> usize {
+    ade_core::create::BLOCK_SIZES.len()
+}
+
+/// Block size `index`, in bytes: 512 first. 0 past the last.
+///
+/// # Safety
+/// None: takes an integer and returns one.
+#[unsafe(no_mangle)]
+pub extern "C" fn ade_create_block_size(index: usize) -> u32 {
+    ade_core::create::BLOCK_SIZES
+        .get(index)
+        .copied()
+        .unwrap_or(0)
+}
+
 /// The name `ade_create` takes for type `index`. Static; never freed.
 ///
 /// # Safety
@@ -1663,6 +1684,35 @@ pub unsafe extern "C" fn ade_create_partitioned(
     default_type: *const c_char,
     out_message: *mut *mut c_char,
 ) -> AdeResult {
+    // SAFETY: the caller's contract, passed on.
+    unsafe {
+        ade_create_partitioned_blocks(
+            path,
+            megabytes,
+            specs,
+            count,
+            default_type,
+            512,
+            out_message,
+        )
+    }
+}
+
+/// As [`ade_create_partitioned`], every partition's filesystem in blocks of
+/// `block_size` bytes: one of `ade_create_block_size` (C-005).
+///
+/// # Safety
+/// As [`ade_create_partitioned`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ade_create_partitioned_blocks(
+    path: *const c_char,
+    megabytes: u32,
+    specs: *const AdePartitionSpec,
+    count: usize,
+    default_type: *const c_char,
+    block_size: u32,
+    out_message: *mut *mut c_char,
+) -> AdeResult {
     use ade_core::create::{self, CreateError, PartitionSize, PartitionSpec};
     guard(AdeResult::Internal, || {
         if path.is_null() || (specs.is_null() && count > 0) {
@@ -1710,11 +1760,12 @@ pub unsafe extern "C" fn ade_create_partitioned(
                 volume: volume.map(str::to_owned),
             });
         }
-        match create::partitioned(
+        match create::partitioned_with(
             std::path::Path::new(path),
             megabytes,
             &plan,
             default_type,
+            block_size,
             create::now(),
         ) {
             Ok(_) => AdeResult::Ok,
@@ -2948,6 +2999,23 @@ pub unsafe extern "C" fn ade_partition_add(
     out_index: *mut u32,
     out_message: *mut *mut c_char,
 ) -> AdeResult {
+    // SAFETY: the caller's contract, passed on.
+    unsafe { ade_partition_add_blocks(image, spec, 512, out_index, out_message) }
+}
+
+/// As [`ade_partition_add`], its filesystem in blocks of `block_size` bytes:
+/// one of `ade_create_block_size` (C-005).
+///
+/// # Safety
+/// As [`ade_partition_add`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ade_partition_add_blocks(
+    image: *mut AdeImage,
+    spec: *const AdePartitionSpec,
+    block_size: u32,
+    out_index: *mut u32,
+    out_message: *mut *mut c_char,
+) -> AdeResult {
     use ade_core::create::{self, PartitionSize};
     // SAFETY: the caller's contract.
     let Some(spec) = (unsafe { spec.as_ref() }) else {
@@ -2980,7 +3048,7 @@ pub unsafe extern "C" fn ade_partition_add(
     };
     let mut index = 0usize;
     let result = table_edit(image, out_message, |s| {
-        index = s.add_partition(&name, size, filesystem, volume.as_deref())?;
+        index = s.add_partition_with(&name, size, filesystem, volume.as_deref(), block_size)?;
         Ok(())
     });
     if result == AdeResult::Ok && !out_index.is_null() {

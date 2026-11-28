@@ -107,9 +107,11 @@ typedef struct {
     AdeBytes name;        /* the drive name, "DH0", Latin-1            */
     AdeBytes volume_name; /* the volume's own name; empty if unmounted */
     uint32_t dostype;
-    uint32_t first_block; /* on the device                             */
-    uint32_t blocks;
-    uint32_t block_size;  /* usually 512, and not always               */
+    uint32_t first_block; /* on the device, in its 512-byte blocks     */
+    uint32_t blocks;      /* the device's 512-byte blocks it spans     */
+    /* Its filesystem's block size: usually 512, and 1, 2 or 4 KB on some
+     * hard disks (C-005). Its volume is blocks * 512 / block_size of them. */
+    uint32_t block_size;
     uint32_t reserved;    /* blocks at the front; fixes the rootblock  */
     uint32_t root_block;  /* relative to the partition; 0 if unmounted */
     bool     bootable;    /* flagged bootable                          */
@@ -537,6 +539,18 @@ typedef struct {
 AdeResult ade_create_partitioned(const char *path, uint32_t megabytes,
                                  const AdePartitionSpec *specs, size_t count,
                                  const char *default_type, char **out_message);
+/* As ade_create_partitioned, every partition's filesystem in blocks of
+ * `block_size` bytes, one of ade_create_block_size's (C-005): written as the
+ * partition's SectorPerBlock, so its cylinders stay the disk's. Another size
+ * is ADE_REFUSED. */
+AdeResult ade_create_partitioned_blocks(const char *path, uint32_t megabytes,
+                                        const AdePartitionSpec *specs, size_t count,
+                                        const char *default_type, uint32_t block_size,
+                                        char **out_message);
+/* The block sizes a partition can be made with, in bytes: 512 first, then
+ * 1024, 2048 and 4096. ade_create_block_size is 0 past the last. */
+size_t   ade_create_block_size_count(void);
+uint32_t ade_create_block_size(size_t index);
 
 /* Write every file on the image into `dir`, creating it if needed (F-024).
  *
@@ -971,6 +985,11 @@ AdeResult ade_edit_format_as(AdeImage *image, uint32_t partition, AdeBytes name,
  * name; not bootable. `*out_index` (if not NULL) is its index. */
 AdeResult ade_partition_add(AdeImage *image, const AdePartitionSpec *spec,
                             uint32_t *out_index, char **out_message);
+/* As ade_partition_add, its filesystem in blocks of `block_size` bytes, one
+ * of ade_create_block_size's. */
+AdeResult ade_partition_add_blocks(AdeImage *image, const AdePartitionSpec *spec,
+                                   uint32_t block_size, uint32_t *out_index,
+                                   char **out_message);
 /* Add a partition called `name` holding the volume in the image file at
  * `path` -- a hardfile, an HDZ or a floppy image -- byte for byte, in the
  * first unused cylinders it fits; not bootable. Refused for an image that is

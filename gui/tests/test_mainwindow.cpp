@@ -193,6 +193,7 @@ private slots:
     void partitionsAreAddedAndReformattedThroughTheirDialogs();
     void aPartitionGrowsWithItsFilesFromTheWindow();
     void aPartitionGoesOutToAHardfileAndBackIn();
+    void partitionsOfLargerBlocksAreMadeFromTheWindow();
     void aFileThatIsNotADiskImageIsDeclinedRatherThanShown();
     void thereIsAHelpMenuWithAnAboutBox();
     void theAboutBoxTakesItsVersionFromTheEngine();
@@ -1624,8 +1625,8 @@ namespace {
 // filesystem code, volume), and press OK. Saves a picture of the dialog to
 // `$ADE_GUI_SHOTS` when that is set, for looking at the layout.
 void fillNewDisk(MainWindow &window, int megabytes,
-                 const QList<std::array<QString, 4>> &rows) {
-    QTimer::singleShot(0, &window, [megabytes, rows] {
+                 const QList<std::array<QString, 4>> &rows, uint32_t blockSize = 512) {
+    QTimer::singleShot(0, &window, [megabytes, rows, blockSize] {
         auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
         QVERIFY(dialog);
         auto *shape = dialog->findChild<QComboBox *>(QStringLiteral("newDiskShape"));
@@ -1645,6 +1646,10 @@ void fillNewDisk(MainWindow &window, int megabytes,
             fs->setCurrentIndex(fs->findData(rows[row][2]));
             table->item(row, 3)->setText(rows[row][3]);
         }
+        auto *blocks = dialog->findChild<QComboBox *>(QStringLiteral("newDiskBlockSize"));
+        QCOMPARE(blocks->currentData().toUInt(), 512u);
+        blocks->setCurrentIndex(blocks->findData(blockSize));
+        QCOMPARE(blocks->currentData().toUInt(), blockSize);
         const QString shots = qEnvironmentVariable("ADE_GUI_SHOTS");
         if (!shots.isEmpty()) dialog->grab().save(shots + QStringLiteral("/new-disk.png"));
         dialog->accept();
@@ -2002,6 +2007,54 @@ void TestMainWindow::aPartitionGoesOutToAHardfileAndBackIn() {
     QCOMPARE(device->childCount(), 1);
     QVERIFY(device->child(0)->text(0).contains(QStringLiteral("WORK")));
     QVERIFY(reports.last().contains(QStringLiteral("Kickstart")));
+}
+
+void TestMainWindow::partitionsOfLargerBlocksAreMadeFromTheWindow() {
+    // C-005: New disk makes partitions of 2 KB blocks, Add partition one of
+    // 4 KB, and each is a disk to work on, its row counting its own blocks.
+    MainWindow window;
+    QStringList errors;
+    QObject::connect(&window, &MainWindow::errorOccurred, &window,
+                     [&errors](const QString &message) { errors << message; });
+    const QString path = m_dir.filePath(QStringLiteral("larger.hdf"));
+    window.setNewDiskPathChooser([&](const QString &) { return path; });
+    fillNewDisk(window, 16,
+                {{QStringLiteral("DH0"), QStringLiteral("4"), QStringLiteral("ffs-intl"),
+                  QStringLiteral("Big")}},
+                2048);
+    newDiskAction(window)->trigger();
+    QVERIFY2(errors.isEmpty(), qPrintable(errors.join(QLatin1Char('\n'))));
+    auto *tree = browser(window);
+    const auto disk = [tree] { return tree->topLevelItem(0); };
+    QVERIFY(disk()->child(0)->text(0).contains(QStringLiteral("2048 blocks of 2048 bytes")));
+    QVERIFY(window.makeFolder(disk()->child(0), QStringLiteral("Docs")));
+
+    select(window, disk()->child(0));
+    QAction *add = diskAction(window, QStringLiteral("Add partition..."));
+    QVERIFY(add && add->isEnabled());
+    QTimer::singleShot(0, &window, [] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        QVERIFY(dialog);
+        dialog->findChild<QCheckBox *>(QStringLiteral("addPartitionRest"))->setChecked(false);
+        dialog->findChild<QSpinBox *>(QStringLiteral("addPartitionSize"))->setValue(4);
+        auto *blocks = dialog->findChild<QComboBox *>(QStringLiteral("addPartitionBlockSize"));
+        QCOMPARE(blocks->count(), int(ade_create_block_size_count()));
+        blocks->setCurrentIndex(blocks->findData(4096u));
+        const QString shots = qEnvironmentVariable("ADE_GUI_SHOTS");
+        if (!shots.isEmpty()) dialog->grab().save(shots + QStringLiteral("/add-larger.png"));
+        dialog->accept();
+    });
+    add->trigger();
+    QVERIFY2(errors.isEmpty(), qPrintable(errors.join(QLatin1Char('\n'))));
+    QCOMPARE(disk()->childCount(), 2);
+    QVERIFY(disk()->child(1)->text(0).contains(QStringLiteral("1024 blocks of 4096 bytes")));
+    QVERIFY(window.makeFolder(disk()->child(1), QStringLiteral("More")));
+    QVERIFY(childNamed(disk()->child(1), QStringLiteral("More")));
+
+    // A size the engine does not make is refused, with why.
+    QVERIFY(!window.addPartition(disk(), QStringLiteral("DH2"), 1, QStringLiteral("ffs"),
+                                 QString(), 3000));
+    QVERIFY(errors.last().contains(QStringLiteral("3000")));
 }
 
 void TestMainWindow::aFileThatIsNotADiskImageIsDeclinedRatherThanShown() {

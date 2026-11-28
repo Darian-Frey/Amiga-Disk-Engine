@@ -5,6 +5,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com). Reference F-, D-,
 ## [Unreleased]
 
 ### Added
+- **Partitions of larger blocks from the ABI and the window (C-005).** `ade_create_partitioned_blocks` and `ade_partition_add_blocks` take a block size, and `ade_create_block_size_count` / `ade_create_block_size` list the sizes ADE makes — added beside the old calls, which make 512-byte blocks as before. New disk has *Block size, every partition* and Add partition a *Block size*; a partition's row counts its own blocks, where it counted the disk's at the partition's size. `AdePartition.block_size` is its filesystem's block size.
 - **Partitions of larger blocks (C-005).** A partition whose filesystem has 1, 2 or 4 KB blocks is read, edited, repaired, undeleted, carved and grown as one of 512 bytes, and `ade create --partition … --block-size=B` and `ade partition add … --block-size=B` make them (`create::partitioned_with`, `Session::add_partition_with`). `--format=json` gives each partition `create` makes its `block_size` (**schema 1.23 → 1.24**). Measured first in FS-UAE on volumes AmigaDOS's `Format` made; AmigaDOS reads and writes what ADE does to them, and its blank 1 KB volume is laid out as ADE's.
 
 ### Fixed

@@ -448,9 +448,13 @@ int main(int argc, char **argv) {
                       ade_edit_format_as(device, 1, fast_name, "ffs", NULL) == ADE_OK &&
                       ade_partition_delete(device, 0, NULL) == ADE_OK,
                   "a partition is renamed, made bootable, reformatted, and another deleted");
+            check(ade_create_block_size_count() == 4 && ade_create_block_size(3) == 4096 &&
+                      ade_create_block_size(4) == 0,
+                  "the block sizes a partition can be made with");
             AdePartitionSpec again = { "DH0", 0, "ofs", "Back" };
             uint32_t added = 99;
-            check(ade_partition_add(device, &again, &added, NULL) == ADE_OK && added == 1,
+            check(ade_partition_add_blocks(device, &again, 2048, &added, NULL) == ADE_OK &&
+                      added == 1,
                   "and a partition added in its place");
             check(ade_partition_grow(device, 1, 0, NULL) == ADE_REFUSED,
                   "a partition with nothing unused after it does not grow");

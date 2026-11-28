@@ -3436,3 +3436,85 @@ fn a_partition_goes_out_to_a_hardfile_and_back_in_through_the_abi() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn partitions_of_larger_blocks_are_made_through_the_abi() {
+    use std::ptr::null_mut as none;
+    let dir = std::env::temp_dir().join(format!("ade-abi-blocks-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let made = CString::new(dir.join("made.hdf").to_str().unwrap()).unwrap();
+    let [dh0, dh1] = ["DH0", "DH1"].map(|n| CString::new(n).unwrap());
+    let spec = |name: &CString, megabytes| ade::AdePartitionSpec {
+        name: name.as_ptr(),
+        megabytes,
+        type_name: std::ptr::null(),
+        volume_name: std::ptr::null(),
+    };
+    let sizes: Vec<u32> = (0..ade::ade_create_block_size_count())
+        .map(|i| ade::ade_create_block_size(i))
+        .collect();
+    assert_eq!(sizes, [512, 1024, 2048, 4096]);
+    assert_eq!(ade::ade_create_block_size(sizes.len()), 0);
+    // SAFETY: valid strings and specs; handles and messages freed once.
+    unsafe {
+        let first = spec(&dh0, 4);
+        let mut why: *mut std::ffi::c_char = none();
+        assert_eq!(
+            ade::ade_create_partitioned_blocks(
+                made.as_ptr(),
+                16,
+                &raw const first,
+                1,
+                std::ptr::null(),
+                3000,
+                &raw mut why
+            ),
+            AdeResult::Refused
+        );
+        assert!(CStr::from_ptr(why).to_string_lossy().contains("3000"));
+        ade::ade_string_free(why);
+        assert_eq!(
+            ade::ade_create_partitioned_blocks(
+                made.as_ptr(),
+                16,
+                &raw const first,
+                1,
+                std::ptr::null(),
+                1024,
+                none()
+            ),
+            AdeResult::Ok
+        );
+        let image = ade::ade_image_open(made.as_ptr(), std::ptr::null(), none());
+        let second = spec(&dh1, 4);
+        let mut index = 9u32;
+        assert_eq!(
+            ade::ade_partition_add_blocks(image, &raw const second, 4096, &raw mut index, none()),
+            AdeResult::Ok
+        );
+        assert_eq!(index, 1);
+        let table = ade::ade_partitions_open(image);
+        let mut p = std::mem::zeroed::<ade::AdePartition>();
+        let mut seen = Vec::new();
+        for i in 0..ade::ade_partitions_count(table) {
+            ade::ade_partitions_entry(table, i, &raw mut p);
+            seen.push((p.blocks, p.block_size, p.mounts, p.root_block));
+        }
+        ade::ade_partitions_free(table);
+        // 4 MB each: 8192 device blocks, as 4096 of 1 KB and 1024 of 4 KB,
+        // each rootblock in the middle of its own.
+        assert_eq!(seen, [(8192, 1024, true, 2048), (8192, 4096, true, 512)]);
+        assert_eq!(
+            ade::ade_partition_add_blocks(image, &raw const second, 2048, none(), none()),
+            AdeResult::Refused,
+            "a name taken"
+        );
+        assert_eq!(
+            ade::ade_partition_add_blocks(none(), &raw const second, 2048, none(), none()),
+            AdeResult::NullArgument
+        );
+        ade::ade_image_free(image);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -1186,9 +1186,11 @@ void MainWindow::addPartition(QTreeWidgetItem *root, const Open &open, quint32 i
         // listing would read as an empty disk.
         parts << QStringLiteral("no AmigaDOS volume");
     }
-    parts << QStringLiteral("%1 blocks of %2 bytes")
-                 .arg(partition.blocks)
-                 .arg(partition.block_size);
+    // Its own blocks, which may be larger than the disk's (C-005).
+    const quint64 own = partition.block_size
+                            ? quint64(partition.blocks) * 512 / partition.block_size
+                            : partition.blocks;
+    parts << QStringLiteral("%1 blocks of %2 bytes").arg(own).arg(partition.block_size);
     if (partition.bootable) parts << QStringLiteral("bootable");
     item->setText(ColName, parts.join(QStringLiteral("   ")));
 
@@ -1578,6 +1580,22 @@ void MainWindow::searchContents(const QString &query) {
                                  .arg(m_images.size() == 1 ? "" : "s"));
 }
 
+// The block sizes a partition can be made with, from the engine as the
+// filesystems are (C-005): 512 first and chosen.
+static QComboBox *blockSizeChooser(QWidget *parent) {
+    auto *box = new QComboBox(parent);
+    for (size_t i = 0; i < ade_create_block_size_count(); ++i) {
+        const uint32_t bytes = ade_create_block_size(i);
+        box->addItem(bytes == 512 ? QStringLiteral("512 bytes, as most disks")
+                                  : QStringLiteral("%1 KB").arg(bytes / 1024),
+                     bytes);
+    }
+    box->setToolTip(QStringLiteral(
+        "Larger blocks need fewer of them for a large file and waste more on a small\n"
+        "one. AmigaDOS 3.1's FFS mounts them all."));
+    return box;
+}
+
 void MainWindow::newDisk() {
     // The filesystems and their labels come from the engine, like every other
     // fact this window shows. A list written in Qt is a second opinion about
@@ -1670,10 +1688,15 @@ void MainWindow::newDisk() {
                                                        : partitions->rowCount() - 1;
         if (partitions->rowCount() > 1 && row >= 0) partitions->removeRow(row);
     });
+    auto *blocks = blockSizeChooser(&dialog);
+    blocks->setObjectName(QStringLiteral("newDiskBlockSize"));
     auto *partitionBox = new QWidget(&dialog);
     auto *partitionLayout = new QVBoxLayout(partitionBox);
     partitionLayout->setContentsMargins(0, 0, 0, 0);
     partitionLayout->addWidget(partitions);
+    auto *blockRow = new QFormLayout;
+    blockRow->addRow(QStringLiteral("Block size, every partition"), blocks);
+    partitionLayout->addLayout(blockRow);
     auto *partitionButtons = new QHBoxLayout;
     partitionButtons->addWidget(add);
     partitionButtons->addWidget(remove);
@@ -1750,9 +1773,10 @@ void MainWindow::newDisk() {
                              v.isEmpty() ? nullptr : v.constData()});
         }
         char *why = nullptr;
-        const AdeResult made = ade_create_partitioned(
+        const AdeResult made = ade_create_partitioned_blocks(
             path.toLocal8Bit().constData(), static_cast<uint32_t>(megabytes->value()),
-            specs.data(), specs.size(), type->currentData().toString().toUtf8().constData(), &why);
+            specs.data(), specs.size(), type->currentData().toString().toUtf8().constData(),
+            blocks->currentData().toUInt(), &why);
         const QString reason = why ? QString::fromUtf8(why) : QString();
         ade_string_free(why);
         if (made != ADE_OK) {
@@ -3068,11 +3092,11 @@ static bool partitionAt(const QTreeWidgetItem *item, const ade::Image &image, qu
 }
 
 bool MainWindow::addPartition(QTreeWidgetItem *item, const QString &drive, quint32 megabytes,
-                              const QString &type, const QString &volume) {
+                              const QString &type, const QString &volume, quint32 blockSize) {
     Open *open = item ? imageFor(item) : editTarget();
     if (!open) return false;
-    const ade::EditResult r =
-        open->image.addPartition(drive.toUtf8(), megabytes, type.toUtf8(), volume.toUtf8());
+    const ade::EditResult r = open->image.addPartition(drive.toUtf8(), megabytes, type.toUtf8(),
+                                                       volume.toUtf8(), blockSize);
     return tableEdited(*open, r, QStringLiteral("Added %1 to %2").arg(drive, open->name));
 }
 
@@ -3281,12 +3305,15 @@ void MainWindow::addPartitionSelected() {
     volume->setObjectName(QStringLiteral("addPartitionVolume"));
     volume->setPlaceholderText(QStringLiteral("the drive name"));
     volume->setMaxLength(30);
+    auto *blocks = blockSizeChooser(&dialog);
+    blocks->setObjectName(QStringLiteral("addPartitionBlockSize"));
     auto *form = new QFormLayout;
     form->addRow(QStringLiteral("Drive"), drive);
     form->addRow(QStringLiteral("Size"), rest);
     form->addRow(QString(), size);
     form->addRow(QStringLiteral("Filesystem"), type);
     form->addRow(QStringLiteral("Volume name"), volume);
+    form->addRow(QStringLiteral("Block size"), blocks);
     auto *buttons =
         new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
@@ -3297,7 +3324,8 @@ void MainWindow::addPartitionSelected() {
     if (dialog.exec() != QDialog::Accepted) return;
     addPartition(m_selected, drive->text().trimmed(),
                  rest->isChecked() ? 0u : static_cast<quint32>(size->value()),
-                 type->currentData().toString(), volume->text().trimmed());
+                 type->currentData().toString(), volume->text().trimmed(),
+                 blocks->currentData().toUInt());
 }
 
 void MainWindow::renamePartitionSelected() {

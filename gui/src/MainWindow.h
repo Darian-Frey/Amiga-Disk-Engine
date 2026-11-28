@@ -159,7 +159,7 @@ public:
     /// cylinders that hold `megabytes` (0: the largest unused run), formatted
     /// as `type` and named `volume` (empty: the drive name).
     bool addPartition(QTreeWidgetItem *item, const QString &drive, quint32 megabytes,
-                      const QString &type, const QString &volume);
+                      const QString &type, const QString &volume, quint32 blockSize = 512);
     /// Rename the drive of the partition `item` is in.
     bool renamePartition(QTreeWidgetItem *item, const QString &drive);
     /// Mark the partition `item` is in bootable at `priority`, or not.
