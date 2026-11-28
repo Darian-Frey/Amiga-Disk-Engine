@@ -172,6 +172,11 @@ impl RigidDiskBlock {
     }
 }
 
+/// The device's own block, which the RDB and every partition's place on it
+/// are counted in. `RDSK`'s `BlockBytes` is checked to be this before a table
+/// is edited.
+const DEVICE_BLOCK: u64 = 512;
+
 /// One partition on a device.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Partition {
@@ -185,8 +190,13 @@ pub struct Partition {
     pub bootable: bool,
     /// Whether it is marked no-automount.
     pub no_automount: bool,
-    /// Block size in **bytes**, converted from the DOSEnvVec's long count.
+    /// The filesystem's block size in **bytes**: the DOSEnvVec's `SizeBlock`,
+    /// which is in longs, times its `SectorPerBlock`. Either says a larger
+    /// block, and AmigaDOS's own `Format` honours both (C-005).
     pub block_size: u32,
+    /// The unit the geometry counts in, in bytes: `SizeBlock` × 4. Blocks
+    /// per track, and so the extent, are in these.
+    pub unit: u32,
     /// Heads.
     pub surfaces: u32,
     /// Blocks per track.
@@ -229,8 +239,10 @@ impl Partition {
                 .to_vec(),
             bootable: flags & 1 != 0,
             no_automount: flags & 2 != 0,
-            // SizeBlock is in LONGS: 128 means a 512-byte block.
-            block_size: at(0x84)?.saturating_mul(4),
+            // SizeBlock is in LONGS: 128 means a 512-byte block. A
+            // SectorPerBlock of 0 is read as 1, as AmigaDOS reads it.
+            block_size: at(0x84)?.saturating_mul(4).saturating_mul(at(0x90)?.max(1)),
+            unit: at(0x84)?.saturating_mul(4),
             surfaces: at(0x8c)?,
             blocks_per_track: at(0x94)?,
             reserved: at(0x98)?,
@@ -247,15 +259,21 @@ impl Partition {
         })
     }
 
-    /// The partition's first block on the device.
+    /// The partition's first block on the device, in its 512-byte blocks.
+    ///
+    /// The geometry counts in units of `SizeBlock`, not of the device's
+    /// blocks: with a `SizeBlock` of 256, 16 blocks per track is 16 KB a
+    /// track — measured on volumes AmigaDOS formatted (C-005).
     #[must_use]
     pub fn first_block(&self) -> u64 {
         u64::from(self.low_cylinder)
             .saturating_mul(u64::from(self.surfaces))
             .saturating_mul(u64::from(self.blocks_per_track))
+            .saturating_mul(u64::from(self.unit))
+            / DEVICE_BLOCK
     }
 
-    /// How many blocks the partition spans.
+    /// How many of the device's 512-byte blocks the partition spans.
     ///
     /// `LowCyl` and `HighCyl` are both **inclusive**, so the cylinder count is
     /// `high - low + 1`.
@@ -267,6 +285,18 @@ impl Partition {
         cylinders
             .saturating_mul(u64::from(self.surfaces))
             .saturating_mul(u64::from(self.blocks_per_track))
+            .saturating_mul(u64::from(self.unit))
+            / DEVICE_BLOCK
+    }
+
+    /// How many of its filesystem's blocks the partition holds: what its
+    /// volume is numbered in, and what its rootblock is the middle of.
+    #[must_use]
+    pub fn volume_blocks(&self) -> u64 {
+        self.block_count()
+            .saturating_mul(DEVICE_BLOCK)
+            .checked_div(u64::from(self.block_size))
+            .unwrap_or(0)
     }
 
     /// The name as a lossy string.
@@ -365,6 +395,10 @@ pub struct NewPartition {
     pub bootable: bool,
     /// Its rank among bootable partitions.
     pub boot_priority: i32,
+    /// Its filesystem's block size in bytes: 512, or a larger power of two,
+    /// written as `SectorPerBlock` so that its cylinders stay the disk's
+    /// (C-005).
+    pub block_size: u32,
 }
 
 /// A partition table to write: the device's shape, the cylinders kept for
@@ -520,7 +554,7 @@ pub fn part_block(heads: u32, sectors: u32, p: &NewPartition, next: u32) -> [u8;
     put(&mut b, 0x84, 128); // SizeBlock, in LONGS: 512 bytes
     put(&mut b, 0x88, 0); // SecOrg
     put(&mut b, 0x8c, heads); // Surfaces
-    put(&mut b, 0x90, 1); // SectorPerBlock
+    put(&mut b, 0x90, (p.block_size / 512).max(1)); // SectorPerBlock
     put(&mut b, 0x94, sectors); // BlocksPerTrack
     put(&mut b, 0x98, 2); // Reserved: the bootblock's two
     put(&mut b, 0x9c, 0); // PreAlloc

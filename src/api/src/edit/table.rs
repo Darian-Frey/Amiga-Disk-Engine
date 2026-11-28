@@ -52,6 +52,22 @@ pub struct Imported {
     pub note: Option<String>,
 }
 
+/// A volume's `writes`, numbered in its own blocks of `block_size` bytes, as
+/// writes of the device's 512-byte blocks from `start`: what a table edit is
+/// made of (C-005).
+fn device_writes(writes: &Writes, start: u32, block_size: u32) -> Writes {
+    let per = (block_size / 512).max(1);
+    let mut out = Writes::new();
+    for (&block, raw) in writes {
+        let first = start.saturating_add(block.saturating_mul(per));
+        for (i, piece) in raw.chunks(512).enumerate() {
+            let at = first.saturating_add(u32::try_from(i).unwrap_or(u32::MAX));
+            out.insert(at, piece.to_vec());
+        }
+    }
+    out
+}
+
 /// Blocks in one of the disk's cylinders, if its table agrees with itself.
 fn cylinder_blocks(rdb: &RigidDiskBlock) -> Result<u32, EditError> {
     let per = rdb.heads.saturating_mul(rdb.sectors);
@@ -262,6 +278,28 @@ impl Session {
         filesystem: Dostype,
         volume: Option<&str>,
     ) -> Result<usize, EditError> {
+        self.add_partition_with(name, size, filesystem, volume, 512)
+    }
+
+    /// [`Self::add_partition`], its filesystem in blocks of `block_size`
+    /// bytes — 512, 1024, 2048 or 4096 (C-005).
+    ///
+    /// # Errors
+    /// As [`Self::add_partition`], and for another block size, or a
+    /// partition too small to hold a whole number of them.
+    pub fn add_partition_with(
+        &mut self,
+        name: &str,
+        size: PartitionSize,
+        filesystem: Dostype,
+        volume: Option<&str>,
+        block_size: u32,
+    ) -> Result<usize, EditError> {
+        if !crate::create::BLOCK_SIZES.contains(&block_size) {
+            return Err(refuse(format!(
+                "a block is 512, 1024, 2048 or 4096 bytes, and {block_size} is not"
+            )));
+        }
         let table = self.read_table()?;
         let drive = Self::new_drive_name(&table, name, None)?;
         let rdb = &table.rdb;
@@ -278,22 +316,29 @@ impl Session {
             dostype: filesystem.raw(),
             bootable: false,
             boot_priority: 0,
+            block_size,
         };
         let mut writes = self.new_entry(&table, per, (rdb.heads, rdb.sectors), &new)?;
 
         // Its volume, formatted in place.
-        let geometry = Geometry::new(count, rdb.heads, rdb.sectors, 512, 2)
-            .map_err(|e| refuse(e.to_string()))?;
+        let blocks = count
+            .saturating_mul(per)
+            .checked_div(block_size / 512)
+            .unwrap_or(0);
+        let geometry =
+            Geometry::new(blocks, 1, 1, block_size, 2).map_err(|e| refuse(e.to_string()))?;
         let label = volume.unwrap_or(name);
         let label: Vec<u8> = label
             .chars()
             .map(|c| u8::try_from(u32::from(c)))
             .collect::<Result<_, _>>()
             .map_err(|_| refuse(format!("{label:?}: an Amiga name is Latin-1")))?;
-        let start = first.saturating_mul(per);
-        for (block, raw) in quick_format_writes(geometry, filesystem, &label, self.now())? {
-            writes.insert(start.saturating_add(block), raw);
-        }
+        let formatted = quick_format_writes(geometry, filesystem, &label, self.now())?;
+        writes.extend(device_writes(
+            &formatted,
+            first.saturating_mul(per),
+            block_size,
+        ));
         let prefer = self
             .partition()
             .map_or_else(|| name.to_owned(), str::to_owned);
@@ -321,10 +366,14 @@ impl Session {
             return Err(refuse(format!("no partition {wanted:?}")));
         };
         let name = part.name_lossy();
-        let per = u64::from(part.surfaces.saturating_mul(part.blocks_per_track));
-        if per == 0 || part.block_size != 512 {
+        // Device blocks in one of its cylinders, which count in units of
+        // `SizeBlock` (C-005).
+        let per = u64::from(part.surfaces.saturating_mul(part.blocks_per_track))
+            .saturating_mul(u64::from(part.unit))
+            / 512;
+        if per == 0 || part.block_size % 512 != 0 || part.unit % 512 != 0 {
             return Err(refuse(format!(
-                "{name}'s geometry is not one ADE grows: 512-byte blocks in whole cylinders"
+                "{name}'s geometry is not one ADE grows: whole device blocks in whole cylinders"
             )));
         }
         // The unused cylinders straight after it: up to the next partition,
@@ -404,10 +453,16 @@ impl Session {
                 faults.join("; ")
             )));
         }
-        let blocks = u32::try_from(wanted_cylinders.saturating_mul(per))
-            .map_err(|_| refuse("that is past what a volume can address"))?;
-        let new =
-            Geometry::new(blocks, 1, 1, 512, part.reserved).map_err(|e| refuse(e.to_string()))?;
+        let blocks = u32::try_from(
+            wanted_cylinders
+                .saturating_mul(per)
+                .saturating_mul(512)
+                .checked_div(u64::from(part.block_size))
+                .unwrap_or(0),
+        )
+        .map_err(|_| refuse("that is past what a volume can address"))?;
+        let new = Geometry::new(blocks, 1, 1, part.block_size, part.reserved)
+            .map_err(|e| refuse(e.to_string()))?;
         let span = usize::try_from(new.total_bytes()).unwrap_or(usize::MAX);
         let volume = self
             .bytes
@@ -417,10 +472,7 @@ impl Session {
             .map_err(|e| refuse(format!("{name}: {e}")))?;
 
         let start = u32::try_from(part.first_block()).unwrap_or(u32::MAX);
-        let mut writes: Writes = grown
-            .into_iter()
-            .map(|(b, raw)| (start.saturating_add(b), raw))
-            .collect();
+        let mut writes = device_writes(&grown, start, part.block_size);
         let mut entry = self.device_block(part.block)?;
         let high = u32::try_from(
             u64::from(part.low_cylinder)
@@ -524,6 +576,7 @@ impl Session {
             dostype: volume.dostype.raw(),
             bootable: false,
             boot_priority: 0,
+            block_size: 512,
         };
         let mut writes = self.new_entry(&table, per, (fit.heads, fit.sectors), &new)?;
         // Only the blocks that differ from what is there: a disk's unused
@@ -635,10 +688,7 @@ impl Session {
         let _ = ade_endian::put_u32(&mut block, 0xc0, dostype.raw());
         rdb::reseal(&mut block);
         let start = u32::try_from(self.offset / 512).unwrap_or(u32::MAX);
-        let mut all: Writes = writes
-            .iter()
-            .map(|(b, raw)| (start.saturating_add(*b), raw.clone()))
-            .collect();
+        let mut all = device_writes(writes, start, self.geometry.block_size());
         all.insert(part, block);
         self.commit_table(&all, Some(&current), Some(&current))
     }

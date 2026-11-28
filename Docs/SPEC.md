@@ -902,6 +902,18 @@ A table is never regenerated: a real disk's RDB may carry a filesystem (`FSHD` a
 
 Every edit is kept only if the table still passes the checks an edit session opens with (D-024 part 3), and a partition it formatted examines clean.
 
+### Blocks larger than the disk's
+
+A partition's filesystem can have blocks of 1, 2 or 4 KB on a disk of 512-byte ones, and its environment vector can say so in either of two fields. *Measured 2026-11-28 in FS-UAE under Workbench 3.1 (D-023): partitions so described, formatted by AmigaDOS's own `Format` and written by `Copy`, then read block by block.*
+
+- **`SectorPerBlock`** (`0x90`), times `SizeBlock` × 4: the filesystem's block. With `SizeBlock` 128 and `SectorPerBlock` 2, a 1 KB block, and the geometry still counts the disk's 512-byte blocks.
+- **`SizeBlock`** (`0x84`, in longs) is the unit the geometry counts in: blocks per track are of that size. With `SizeBlock` 256, 32 blocks a track is 32 KB a track — a partition meant to be 8 MB became 16 MB, past the end of its 12 MB disk, and AmigaDOS mounted it so. 16 a track is the same partition as `SectorPerBlock` 2.
+- **Reserved blocks are the filesystem's**: 4 reserved at 1 KB left 8188K of 8192K, and 2 at 4 KB left 8184K.
+- **The rootblock is the middle of the filesystem's blocks**, `(reserved + blocks − 1) / 2` in them: 4097 of 8192 with 4 reserved, 2048 of 4096, 1024 of 2048. Its hash table is `BSIZE/4 − 56` entries: 200, 456, 968.
+- The bitmap follows the rootblock as at 512 bytes, a page mapping `(BSIZE − 4) × 8` blocks; OFS data blocks carry `BSIZE − 24` bytes.
+
+ADE writes `SectorPerBlock`, keeping a partition's cylinders the disk's, and reads both. A partition of larger blocks cannot be copied out as a standalone hardfile, which has nowhere to say its block size.
+
 ### A volume moved between a partition and a hardfile
 
 A standalone hardfile is a partition's blocks and nothing else, so a volume needs no change to go from one to the other *provided the block count is the same*: the rootblock's place is computed from it (C-007). A partition is a whole number of cylinders, and a hardfile need not be. Each `PART` block carries its own `Surfaces` and `BlocksPerTrack`, and AmigaDOS computes the partition's first block and length from those, not from the `RDSK` block's; so a volume that is not a whole number of the disk's cylinders is given one head and the greatest common divisor of the two as its sectors. *Verified in FS-UAE, Workbench 3.1, 2026-11-24:* volumes of 8192, 8200 and 8195 blocks beside one another on a disk of 32-block cylinders — the last with cylinders of one block — and one of 6001 alone on its disk, each read and written by AmigaDOS and sound afterwards.

@@ -111,7 +111,10 @@ impl BlockSource for RawImage {
 ///
 /// A partition is a range of a device's blocks presented as a volume in its
 /// own right: block 0 of the view is block `start` of the device, and the
-/// rootblock sits at the view's midpoint rather than the device's.
+/// rootblock sits at the view's midpoint rather than the device's. Its blocks
+/// may be larger than the device's — a filesystem formatted with 1, 2 or 4 KB
+/// blocks on a disk of 512-byte ones (C-005) — and each is then read as that
+/// many of the device's in a row.
 ///
 /// Deliberately knows nothing about partition tables. It takes a start and a
 /// count, so the RDB parsing that produces those numbers stays in the
@@ -120,10 +123,14 @@ pub struct Window<'a> {
     source: &'a dyn BlockSource,
     start: u64,
     geometry: Geometry,
+    /// Device blocks in one of the window's.
+    per: u64,
 }
 
 impl<'a> Window<'a> {
-    /// Present `blocks` blocks of `source`, beginning at `start`, as a volume.
+    /// Present `blocks` blocks of `block_size` bytes of `source`, beginning
+    /// at its block `start`, as a volume. `block_size` is the device's, or a
+    /// whole multiple of it.
     ///
     /// `reserved` is the partition's own reserved-block count, which comes from
     /// its DOSEnvVec and is usually 2 — it feeds the rootblock computation, so
@@ -132,7 +139,8 @@ impl<'a> Window<'a> {
     ///
     /// # Errors
     /// [`BlockError::OutOfRange`] if the window falls outside the device, or a
-    /// geometry error if the shape is unusable.
+    /// geometry error if the shape is unusable or its blocks are not a whole
+    /// number of the device's.
     pub fn new(
         source: &'a dyn BlockSource,
         start: u64,
@@ -140,8 +148,17 @@ impl<'a> Window<'a> {
         block_size: u32,
         reserved: u32,
     ) -> Result<Self, BlockError> {
+        let device = source.geometry().block_size();
+        let unusable = BlockError::BufferSize {
+            got: block_size as usize,
+            want: device as usize,
+        };
+        let per = match block_size.checked_rem(device) {
+            Some(0) => u64::from(block_size.checked_div(device).unwrap_or(1)),
+            _ => return Err(unusable),
+        };
         let device_blocks = source.geometry().total_blocks();
-        let end = start.saturating_add(u64::from(blocks));
+        let end = start.saturating_add(u64::from(blocks).saturating_mul(per));
         if end > device_blocks {
             return Err(BlockError::OutOfRange {
                 index: BlockIndex(end),
@@ -151,16 +168,12 @@ impl<'a> Window<'a> {
         // A window is addressed as a flat run of blocks; heads and sectors are
         // the device's business, not the volume's (SPEC §A raw volume has no
         // geometry).
-        let geometry = Geometry::new(blocks, 1, 1, block_size, reserved).map_err(|_| {
-            BlockError::BufferSize {
-                got: 0,
-                want: block_size as usize,
-            }
-        })?;
+        let geometry = Geometry::new(blocks, 1, 1, block_size, reserved).map_err(|_| unusable)?;
         Ok(Self {
             source,
             start,
             geometry,
+            per,
         })
     }
 
@@ -180,8 +193,21 @@ impl BlockSource for Window<'_> {
         // `block` is valid for the *window*; translating it to the device and
         // validating again is what keeps AV-004 intact across the boundary —
         // a window cannot be used to reach outside its own range.
-        let device_block = self.start.saturating_add(block.index());
-        let valid = self.source.geometry().validate(BlockIndex(device_block))?;
-        self.source.read_block(valid, out)
+        let device = self.source.geometry().block_size() as usize;
+        if out.len() != self.geometry.block_size() as usize {
+            return Err(BlockError::BufferSize {
+                got: out.len(),
+                want: self.geometry.block_size() as usize,
+            });
+        }
+        let first = self
+            .start
+            .saturating_add(block.index().saturating_mul(self.per));
+        for (i, piece) in out.chunks_mut(device.max(1)).enumerate() {
+            let at = first.saturating_add(i as u64);
+            let valid = self.source.geometry().validate(BlockIndex(at))?;
+            self.source.read_block(valid, piece)?;
+        }
+        Ok(())
     }
 }

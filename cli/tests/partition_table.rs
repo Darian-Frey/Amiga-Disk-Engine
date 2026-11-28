@@ -298,3 +298,64 @@ fn a_partition_is_converted_out_and_a_volume_back_in() {
     assert!(code != 0 && err.contains("--raw"), "{err}");
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn larger_blocks_are_asked_for_with_block_size_and_nowhere_else() {
+    // C-005: --block-size makes partitions of larger blocks, from `create`
+    // and `partition add`; anything else that cannot say a block size
+    // refuses it.
+    let dir = scratch("blocksize");
+    let disk = at(&dir, "disk.hdf");
+    let args = [
+        "create",
+        &disk,
+        "--size=20",
+        "--partition=DH0:8",
+        "--block-size=2048",
+    ];
+    let (code, _, err) = run(&args);
+    assert_eq!(code, 0, "{err}");
+    let (code, json, _) = run(&["info", &disk, "--format=json"]);
+    assert_eq!(code, 0);
+    assert!(
+        json.contains("\"block_size\": 2048") || json.contains("\"block_size\":2048"),
+        "{json}"
+    );
+    let added = at(&dir, "added.hdf");
+    let output = format!("--output={added}");
+    let args = [
+        "partition",
+        "add",
+        &disk,
+        "DH1:4",
+        "--block-size=4096",
+        &output,
+    ];
+    let (code, _, err) = run(&args);
+    assert_eq!(code, 0, "{err}");
+    let (code, text, _) = run(&["check", &added, "--partition=DH1"]);
+    assert_eq!(code, 0, "{text}");
+
+    for args in [
+        vec![
+            "create",
+            &at(&dir, "plain.hdf"),
+            "--size=4",
+            "--block-size=1024",
+        ],
+        vec!["info", &disk, "--block-size=1024"],
+    ] {
+        let (code, _, err) = run(&args);
+        assert!(code != 0 && err.contains("--block-size"), "{args:?}: {err}");
+    }
+    let odd = at(&dir, "odd.hdf");
+    let (code, _, err) = run(&[
+        "create",
+        &odd,
+        "--size=8",
+        "--partition=DH0:4",
+        "--block-size=3000",
+    ]);
+    assert!(code != 0 && err.contains("3000"), "{err}");
+    let _ = fs::remove_dir_all(&dir);
+}

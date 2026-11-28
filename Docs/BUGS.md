@@ -10,7 +10,17 @@ Severity vocabulary: low | medium | high.
 
 ## Open
 
-_None._
+### BUG-031 ADE's format leaves 0 where AmigaDOS's names the first bitmap page, on a volume with no directory cache
+**Severity:** low
+**Status:** open
+**Found:** 2026-11-28, comparing AmigaDOS's blank 1 KB-block volume with ADE's (C-005).
+**Where:** [src/filesystem/src/format.rs](../src/filesystem/src/format.rs), the rootblock it writes.
+
+**What is wrong.** The rootblock's long at `BSIZE-8` is where a `DOS\4`/`DOS\5` volume keeps its first cache block. On every other volume Workbench 3.1's `Format` writes the first bitmap page there — measured in FS-UAE on DD floppies formatted `FFS` and `OFS` (881) and on a 1 KB-block FFS partition (4097). ADE writes 0. The corpus is split — of FFS floppies without a cache, 216 have the page there and 74 have 0; of OFS, 386 and 2,832 — so other formatters leave 0 too.
+
+**What it costs.** Nothing found yet: AmigaDOS mounts, reads and writes ADE's volumes, and nothing ADE knows of reads the field on a volume without a cache. It is a difference from `Format`, which ADE's format is meant to have none of, and a disk ADE formats can be told from one AmigaDOS formatted.
+
+**Correct behaviour.** Write the first bitmap page there, as `Format` does, on volumes with no cache — and decide what an edit that moves the bitmap (growing a volume) does with it.
 
 ## Fixed
 

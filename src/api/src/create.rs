@@ -319,8 +319,10 @@ pub struct MadePartition {
     pub volume: String,
     /// Its first block on the disk.
     pub first_block: u64,
-    /// How many blocks it spans.
+    /// How many of the disk's 512-byte blocks it spans.
     pub blocks: u64,
+    /// Its filesystem's block size in bytes.
+    pub block_size: u32,
     /// Whether it is marked bootable.
     pub bootable: bool,
 }
@@ -362,10 +364,35 @@ pub fn partitioned(
     default_type: &str,
     created: Stamp,
 ) -> Result<Vec<MadePartition>, CreateError> {
+    partitioned_with(path, megabytes, specs, default_type, 512, created)
+}
+
+/// The block sizes ADE formats a partition with (C-005): those AmigaDOS's
+/// `Format` was seen to make and read, in FS-UAE under Workbench 3.1.
+pub const BLOCK_SIZES: [u32; 4] = [512, 1024, 2048, 4096];
+
+/// [`partitioned`], every partition's filesystem in blocks of `block_size`
+/// bytes, one of [`BLOCK_SIZES`].
+///
+/// # Errors
+/// As [`partitioned`], and [`CreateError::Shape`] for another block size.
+pub fn partitioned_with(
+    path: &Path,
+    megabytes: u32,
+    specs: &[PartitionSpec],
+    default_type: &str,
+    block_size: u32,
+    created: Stamp,
+) -> Result<Vec<MadePartition>, CreateError> {
     let shape = |why: String| CreateError::Shape(why);
     if megabytes == 0 || megabytes > MAX_PARTITIONED_MB {
         return Err(shape(format!(
             "a partitioned disk is 1 to {MAX_PARTITIONED_MB} MB, and {megabytes} MB is not"
+        )));
+    }
+    if !BLOCK_SIZES.contains(&block_size) {
+        return Err(shape(format!(
+            "a block is 512, 1024, 2048 or 4096 bytes, and {block_size} is not"
         )));
     }
     let cylinders = megabytes.saturating_mul(CYLINDERS_PER_MB);
@@ -384,6 +411,7 @@ pub fn partitioned(
                 dostype: p.dostype.raw(),
                 bootable: p.bootable,
                 boot_priority: 0,
+                block_size,
             })
             .collect(),
         drive: drive_strings(),
@@ -406,7 +434,13 @@ pub fn partitioned(
     let mut made = Vec::with_capacity(plan.len());
     for p in &plan {
         let count = p.high.saturating_sub(p.low).saturating_add(1);
-        let geometry = Geometry::new(count, HEADS, SECTORS, 512, 2)
+        // A cylinder is 32 device blocks, so a whole number of any block size
+        // ADE writes.
+        let blocks = count
+            .saturating_mul(HEADS.saturating_mul(SECTORS))
+            .checked_div(block_size / 512)
+            .unwrap_or(0);
+        let geometry = Geometry::new(blocks, 1, 1, block_size, 2)
             .map_err(|e| shape(format!("{}: {e}", p.label)))?;
         let start = usize::try_from(p.low)
             .unwrap_or(0)
@@ -422,7 +456,8 @@ pub fn partitioned(
             type_name: p.type_name.clone(),
             volume: p.volume.iter().map(|&b| char::from(b)).collect(),
             first_block: geometry_start(p.low),
-            blocks: geometry.total_blocks(),
+            blocks: geometry.total_bytes() / 512,
+            block_size,
             bootable: p.bootable,
         });
     }
@@ -555,7 +590,7 @@ pub(crate) fn drive_name(text: &str) -> Result<Vec<u8>, CreateError> {
 }
 
 /// What `ade create --format=json` reports for a partitioned disk: as
-/// [`created_json`], with each partition (schema 1.22).
+/// [`created_json`], with each partition (schema 1.22; `block_size` 1.24).
 #[must_use]
 pub fn partitioned_json(path: &Path, bytes: u64, made: &[MadePartition]) -> crate::json::Value {
     use crate::json::Value;
@@ -573,6 +608,7 @@ pub fn partitioned_json(path: &Path, bytes: u64, made: &[MadePartition]) -> crat
                             ("volume", Value::str(p.volume.clone())),
                             ("first_block", Value::Num(p.first_block)),
                             ("blocks", Value::Num(p.blocks)),
+                            ("block_size", Value::Num(u64::from(p.block_size))),
                             ("bootable", Value::Bool(p.bootable)),
                         ])
                     })

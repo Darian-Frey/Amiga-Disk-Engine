@@ -351,7 +351,7 @@ fn a_partitioned_disk_reports_its_partitions_in_json() {
         "{stdout}"
     );
     assert!(
-        stdout.contains("\"first_block\":64,\"blocks\":6144,\"bootable\":true"),
+        stdout.contains("\"first_block\":64,\"blocks\":6144,\"block_size\":512,\"bootable\":true"),
         "{stdout}"
     );
     let _ = fs::remove_dir_all(&dir);

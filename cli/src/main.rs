@@ -152,6 +152,9 @@ struct Args {
 
     /// `create` makes a hard disk of this many megabytes.
     size: Option<u64>,
+    /// `create --partition` and `partition add` format with blocks of this
+    /// many bytes (C-005).
+    block_size: Option<u32>,
     /// `extract` takes the whole disk rather than one path.
     all: bool,
     /// `repair` frees blocks the bitmap marks used that nothing reaches.
@@ -224,6 +227,34 @@ fn take_partition(arg: &str, partitions: &mut Vec<String>) -> bool {
     true
 }
 
+/// `--block-size=B`, the bytes a partition's blocks are to be (C-005).
+fn take_block_size(arg: &str, block_size: &mut Option<u32>) -> Result<bool, String> {
+    let Some(text) = arg.strip_prefix("--block-size=") else {
+        return Ok(false);
+    };
+    *block_size = Some(
+        text.parse()
+            .map_err(|_| format!("--block-size={text}: a number of bytes"))?,
+    );
+    Ok(true)
+}
+
+/// `--format=text|json`, or `--json`.
+fn take_format(arg: &str, format: &mut Format) -> Result<bool, String> {
+    *format = match arg {
+        "--format=json" | "--json" => Format::Json,
+        "--format=text" => Format::Text,
+        other if other.starts_with("--format=") => {
+            return Err(format!(
+                "unknown format: {}",
+                other.trim_start_matches("--format=")
+            ));
+        }
+        _ => return Ok(false),
+    };
+    Ok(true)
+}
+
 fn take_view(arg: &str, view: &mut Option<ade_core::disasm::View>) -> Result<bool, String> {
     let Some(wanted) = view_flag(arg) else {
         return Ok(false);
@@ -263,6 +294,7 @@ fn parse_args(raw: Vec<String>) -> Result<Args, String> {
     let mut free = false;
     let mut dd525 = false;
     let mut size: Option<u64> = None;
+    let mut block_size: Option<u32> = None;
     let mut text = false;
     let mut ignore_case = false;
     let mut partitions: Vec<String> = Vec::new();
@@ -271,7 +303,10 @@ fn parse_args(raw: Vec<String>) -> Result<Args, String> {
     let mut datfiles: Option<PathBuf> = None;
     let mut view: Option<ade_core::disasm::View> = None;
     for arg in raw {
-        if take_view(&arg, &mut view)? || take_partition(&arg, &mut partitions) {
+        if take_view(&arg, &mut view)?
+            || take_partition(&arg, &mut partitions)
+            || take_block_size(&arg, &mut block_size)?
+        {
             continue;
         }
         match arg.as_str() {
@@ -296,14 +331,7 @@ fn parse_args(raw: Vec<String>) -> Result<Args, String> {
                     ("--convert=", &mut convert_to),
                 ],
             ) => {}
-            "--format=json" | "--json" => format = Format::Json,
-            "--format=text" => format = Format::Text,
-            other if other.starts_with("--format=") => {
-                return Err(format!(
-                    "unknown format: {}",
-                    other.trim_start_matches("--format=")
-                ));
-            }
+            _ if take_format(&arg, &mut format)? => {}
             other if other.starts_with("--datfiles=") => {
                 datfiles = Some(PathBuf::from(other.trim_start_matches("--datfiles=")));
             }
@@ -337,6 +365,7 @@ fn parse_args(raw: Vec<String>) -> Result<Args, String> {
         free,
         dd525,
         size,
+        block_size,
         text,
         ignore_case,
         partition: partitions.last().cloned(),
@@ -503,6 +532,16 @@ fn refuse_standard_output(args: &Args) -> Option<ExitCode> {
 /// taken and ignored (BUG-028): a script must be able to tell an option that
 /// did nothing from one that chose the volume its answer is about.
 fn refuse_partition(args: &Args) -> Option<ExitCode> {
+    // `--block-size` makes partitions, so only what makes them takes it.
+    let makes = (args.command == "create" && !args.partitions.is_empty())
+        || (args.command == "partition" && args.positional.first().is_some_and(|p| p == "add"));
+    if args.block_size.is_some() && !makes {
+        eprintln!(
+            "ade: --block-size is for the partitions `create --partition` and `partition add` \
+             make; a hardfile with no partition table has nowhere to say its block size"
+        );
+        return Some(ExitCode::from(EXIT_USAGE));
+    }
     args.partition.as_ref()?;
     if args.command == "create" {
         return None;
@@ -635,6 +674,9 @@ fn options() -> Vec<String> {
         "                    (default ffs-intl; DOS\\6 and DOS\\7 are deferred by D-013)"
             .to_owned(),
         "    --dd525         create: a 5.25\" DD disk, 40 cylinders (440 KB)".to_owned(),
+        "    --block-size=B  create --partition and partition add: blocks of B bytes, 512 (the"
+            .to_owned(),
+        "                    default), 1024, 2048 or 4096 (C-005)".to_owned(),
         "    --size=N        create: a hard disk of N megabytes, unpartitioned unless".to_owned(),
         "                    --partition is given, once for each partition to make".to_owned(),
         "    --hd            create: a 1.76 MB high-density disk instead of 880 KB".to_owned(),
@@ -773,6 +815,43 @@ fn partition_command(args: &Args) -> ExitCode {
     ExitCode::from(EXIT_CLEAN)
 }
 
+/// `ade partition add`: a new partition, formatted, from NAME:SIZE[:TYPE[:VOLUME]].
+fn add_change(args: &Args, text: &str) -> Result<TableChange, ExitCode> {
+    use ade_core::create::{self, PartitionSpec};
+    let spec = match PartitionSpec::parse(text) {
+        Ok(spec) => spec,
+        Err(why) => {
+            eprintln!("ade: {why}");
+            return Err(ExitCode::from(EXIT_USAGE));
+        }
+    };
+    let kind = spec
+        .type_name
+        .clone()
+        .or_else(|| args.volume_type.clone())
+        .unwrap_or_else(|| create::DEFAULT_TYPE.to_owned());
+    let Some(filesystem) = create::dostype(&kind) else {
+        eprintln!("ade: {}", create::CreateError::UnknownType(kind));
+        return Err(ExitCode::from(EXIT_USAGE));
+    };
+    let block_size = args.block_size.unwrap_or(512);
+    Ok(Box::new(move |s| {
+        s.add_partition_with(
+            &spec.name,
+            spec.size,
+            filesystem,
+            spec.volume.as_deref(),
+            block_size,
+        )?;
+        Ok(format!(
+            "added {} ({}), volume \"{}\"; not bootable",
+            spec.name,
+            kind.to_ascii_lowercase(),
+            spec.volume.as_deref().unwrap_or(&spec.name)
+        ))
+    }))
+}
+
 /// `ade partition import`: a volume as a new partition, byte for byte.
 fn import_change(name: &str, volume: &str) -> TableChange {
     let (name, volume) = (name.to_owned(), PathBuf::from(volume));
@@ -792,7 +871,7 @@ fn import_change(name: &str, volume: &str) -> TableChange {
 
 /// The table edit `ade partition` was asked for, or why it cannot be.
 fn partition_change(args: &Args) -> Result<TableChange, ExitCode> {
-    use ade_core::create::{self, PartitionSpec};
+    use ade_core::create;
     let p = |n: usize| args.positional.get(n).map_or("", String::as_str);
     let usage_error = || {
         eprintln!(
@@ -803,33 +882,7 @@ fn partition_change(args: &Args) -> Result<TableChange, ExitCode> {
         ExitCode::from(EXIT_USAGE)
     };
     let change: TableChange = match (p(0), args.positional.len()) {
-        ("add", 3) => {
-            let spec = match PartitionSpec::parse(p(2)) {
-                Ok(spec) => spec,
-                Err(why) => {
-                    eprintln!("ade: {why}");
-                    return Err(ExitCode::from(EXIT_USAGE));
-                }
-            };
-            let kind = spec
-                .type_name
-                .clone()
-                .or_else(|| args.volume_type.clone())
-                .unwrap_or_else(|| create::DEFAULT_TYPE.to_owned());
-            let Some(filesystem) = create::dostype(&kind) else {
-                eprintln!("ade: {}", create::CreateError::UnknownType(kind));
-                return Err(ExitCode::from(EXIT_USAGE));
-            };
-            Box::new(move |s| {
-                s.add_partition(&spec.name, spec.size, filesystem, spec.volume.as_deref())?;
-                Ok(format!(
-                    "added {} ({}), volume \"{}\"; not bootable",
-                    spec.name,
-                    kind.to_ascii_lowercase(),
-                    spec.volume.as_deref().unwrap_or(&spec.name)
-                ))
-            })
-        }
+        ("add", 3) => add_change(args, p(2))?,
         ("import", 4) => import_change(p(2), p(3)),
         ("grow", 4) => {
             let name = p(2).to_owned();
@@ -2811,7 +2864,15 @@ fn create_partitioned(
             }
         }
     }
-    let made = match create::partitioned(output, megabytes, &specs, type_name, create::now()) {
+    let block_size = args.block_size.unwrap_or(512);
+    let made = match create::partitioned_with(
+        output,
+        megabytes,
+        &specs,
+        type_name,
+        block_size,
+        create::now(),
+    ) {
         Ok(made) => made,
         Err(e) => {
             eprintln!("ade: {e}");

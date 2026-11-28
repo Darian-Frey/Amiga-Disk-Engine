@@ -2003,7 +2003,14 @@ fn select_window<'a>(
         return Ok(None);
     };
 
-    let blocks = u32::try_from(chosen.blocks).unwrap_or(u32::MAX);
+    let blocks = u32::try_from(
+        chosen
+            .blocks
+            .saturating_mul(512)
+            .checked_div(u64::from(chosen.block_size))
+            .unwrap_or(0),
+    )
+    .unwrap_or(u32::MAX);
     match ade_container::Window::new(
         image,
         chosen.first_block,

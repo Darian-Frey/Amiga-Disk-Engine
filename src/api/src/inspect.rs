@@ -198,9 +198,10 @@ pub struct PartitionInfo {
     pub high_cylinder: u32,
     /// First block on the device.
     pub first_block: u64,
-    /// How many blocks the partition spans.
+    /// How many of the device's 512-byte blocks the partition spans.
     pub blocks: u64,
-    /// Block size in bytes.
+    /// Its filesystem's block size in bytes (C-005): its volume is
+    /// `blocks × 512 / block_size` of them.
     pub block_size: u32,
     /// Reserved blocks at the partition's start — usually 2. The rootblock is
     /// computed from it, so a partition that differs is still placed correctly
@@ -938,7 +939,7 @@ fn read_partition_table(
     let infos = parts
         .iter()
         .map(|p| {
-            let blocks = u32::try_from(p.block_count()).unwrap_or(u32::MAX);
+            let blocks = u32::try_from(p.volume_blocks()).unwrap_or(u32::MAX);
             let block_size = if p.block_size == 0 { 512 } else { p.block_size };
             let window = Window::new(image, p.first_block(), blocks, block_size, p.reserved);
             let (volume_name, mount_error) = match window {
@@ -1577,7 +1578,7 @@ impl Image {
     /// # Errors
     /// [`BlockError`] if the partition's extent falls outside the device.
     pub fn partition_window(&self, p: &Partition) -> Result<Window<'_>, BlockError> {
-        let blocks = u32::try_from(p.block_count()).unwrap_or(u32::MAX);
+        let blocks = u32::try_from(p.volume_blocks()).unwrap_or(u32::MAX);
         let block_size = if p.block_size == 0 { 512 } else { p.block_size };
         Window::new(
             self.backing.source(),

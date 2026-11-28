@@ -1597,13 +1597,18 @@ fn device_areas(inspection: &crate::inspect::Inspection) -> Vec<Area> {
         .partitions
         .iter()
         .map(|p| {
-            let geometry = u32::try_from(p.blocks)
-                .ok()
-                .and_then(|blocks| Geometry::new(blocks, 1, 1, 512, p.reserved).ok());
+            // Numbered in its own blocks, which may be larger than the
+            // device's (C-005).
+            let geometry = p
+                .blocks
+                .saturating_mul(512)
+                .checked_div(u64::from(p.block_size))
+                .and_then(|blocks| u32::try_from(blocks).ok())
+                .and_then(|blocks| Geometry::new(blocks, 1, 1, p.block_size, p.reserved).ok());
             Area {
                 name: Some(p.name.clone()),
                 offset: usize::try_from(p.first_block.saturating_mul(512)).unwrap_or(usize::MAX),
-                mounts: p.volume_name.is_some() && p.block_size == 512 && geometry.is_some(),
+                mounts: p.volume_name.is_some() && geometry.is_some(),
                 geometry: geometry.unwrap_or(Geometry::DD_FLOPPY),
                 saved: None,
             }

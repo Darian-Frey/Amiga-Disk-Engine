@@ -615,13 +615,15 @@ fn create_emits_exactly_these_fields() {
 
 #[test]
 fn a_partitioned_create_emits_exactly_these_fields() {
-    // Schema 1.21 → 1.22: `ade create` with `--partition`s (F-038).
+    // Schema 1.21 → 1.22: `ade create` with `--partition`s (F-038); 1.24,
+    // each one's block size (C-005).
     let made = vec![ade_core::create::MadePartition {
         name: "DH0".to_owned(),
         type_name: "ffs-intl".to_owned(),
         volume: "DH0".to_owned(),
         first_block: 64,
         blocks: 2048,
+        block_size: 1024,
         bootable: true,
     }];
     let json = ade_core::create::partitioned_json(std::path::Path::new("x.hdf"), 1_048_576, &made)
@@ -639,6 +641,7 @@ fn a_partitioned_create_emits_exactly_these_fields() {
             "partitions[].volume",
             "partitions[].first_block",
             "partitions[].blocks",
+            "partitions[].block_size",
             "partitions[].bootable",
         ],
     );

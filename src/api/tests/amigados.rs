@@ -1620,3 +1620,252 @@ fn amigados_mounts_volumes_converted_into_partitions_and_out_of_them() {
     }
     assert!(faults_on(&lone).is_empty(), "{:?}", faults_on(&lone));
 }
+
+/// The bytes of partition `name` of a device.
+fn partition_slice<'a>(bytes: &'a [u8], name: &str) -> &'a [u8] {
+    let inspection = ade_core::inspect_bytes(bytes.to_vec());
+    let p = inspection
+        .partitions
+        .iter()
+        .find(|p| p.name == name)
+        .unwrap();
+    let at = p.first_block as usize * 512;
+    &bytes[at..at + p.blocks as usize * 512]
+}
+
+/// The disk the larger-block test starts from (C-005): partitions of 1, 2
+/// and 4 KB blocks ADE formatted, as `SectorPerBlock` says them; DH4, of
+/// 1 KB, left zeroed for AmigaDOS to format; and DH5, its geometry counted in
+/// 1 KB units — `SizeBlock` 256, the other way a partition says it — left
+/// zeroed too, with room after it to grow.
+fn larger_block_disk(path: &Path) {
+    use ade_core::create::{self, PartitionSize, PartitionSpec};
+    let spec = PartitionSpec {
+        name: "DH1".to_owned(),
+        size: PartitionSize::Megabytes(8),
+        type_name: Some("ffs-intl".to_owned()),
+        volume: None,
+    };
+    create::partitioned_with(path, 48, &[spec], "ffs-intl", 1024, WHEN).unwrap();
+    let mut s = Session::from_bytes(fs::read(path).unwrap()).unwrap();
+    s.set_clock(Some(WHEN));
+    let eight = PartitionSize::Megabytes(8);
+    s.add_partition_with("DH2", eight, dostype(0), None, 2048)
+        .unwrap();
+    s.add_partition_with("DH3", eight, dostype(5), None, 4096)
+        .unwrap();
+    s.add_partition_with("DH4", eight, dostype(1), None, 1024)
+        .unwrap();
+    s.add_partition_with("DH5", eight, dostype(1), None, 512)
+        .unwrap();
+    s.set_partition_boot("DH1", None).unwrap();
+    let mut bytes = s.bytes().to_vec();
+    drop(s);
+    let inspection = ade_core::inspect_bytes(bytes.clone());
+    for p in inspection
+        .partitions
+        .iter()
+        .filter(|p| p.name.as_str() >= "DH4")
+    {
+        let at = p.first_block as usize * 512;
+        bytes[at..at + p.blocks as usize * 512].fill(0);
+    }
+    // DH5's PART: the same extent, counted in units of 1 KB.
+    let (parts, _) = Image::from_bytes(bytes.clone())
+        .unwrap()
+        .partitions()
+        .unwrap();
+    let part = parts
+        .iter()
+        .find(|p| p.name_lossy() == "DH5")
+        .unwrap()
+        .block as usize
+        * 512;
+    let block = &mut bytes[part..part + 512];
+    ade_core::layers::endian::put_u32(block, 0x84, 256).unwrap();
+    ade_core::layers::endian::put_u32(block, 0x94, 16).unwrap();
+    ade_core::layers::filesystem::rdb::reseal(block);
+    fs::write(path, bytes).unwrap();
+}
+
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "two runs and what ADE does between them, which each depend on the last"
+)]
+fn amigados_and_ade_read_and_write_each_others_larger_blocks() {
+    // C-005: volumes of 1, 2 and 4 KB blocks, as either field says them —
+    // `SectorPerBlock`, as ADE writes, or `SizeBlock`, whose geometry then
+    // counts in the larger unit. AmigaDOS formats two, and its blank one is
+    // laid out as ADE lays out the same; it writes into all; ADE reads what
+    // it wrote, undeletes what it deleted, edits each and grows one; and
+    // AmigaDOS reads and writes the result.
+    let Some(setup) = setup() else { return };
+    let dir = scratch("blocks");
+    fs::create_dir_all(&dir).unwrap();
+    let disk = dir.join("blocks.hdf");
+    larger_block_disk(&disk);
+    let names = ["DH1", "DH2", "DH3", "DH4", "DH5"];
+    let volumes = ["DH1", "DH2", "DH3", "Fmt", "Sized"];
+    let hardfile = [Hardfile {
+        path: &disk,
+        drives: &names,
+    }];
+
+    let big = pattern(1_200_000, 71);
+    let small = pattern(40_000, 72);
+    let mut commands = String::from(
+        "SYS:System/Format DRIVE DH4: NAME Fmt FFS NOICONS QUICK <S:cr >NIL:\n\
+         SYS:System/Format DRIVE DH5: NAME Sized FFS NOICONS QUICK <S:cr >NIL:\n",
+    );
+    for v in ["DH1", "DH2", "DH3", "Sized"] {
+        let _ = write!(
+            commands,
+            "C:MakeDir {v}:Box\nC:Copy SYS:in/big {v}:Box/big.bin\n\
+             C:Copy SYS:in/small {v}:gone.bin\nC:Delete {v}:gone.bin QUIET\n"
+        );
+    }
+    run_with(
+        &setup,
+        "blocks-1",
+        (&[], &hardfile),
+        &[("big", &big), ("small", &small)],
+        &commands,
+        Duration::from_secs(150),
+    )
+    .unwrap();
+    let after = fs::read(&disk).unwrap();
+
+    // AmigaDOS's blank 1 KB volume, against ADE's of the same size: the same
+    // blocks used, the boot block and bitmap the same, the rootblock the same
+    // but for its datestamps and checksum.
+    let theirs = partition_slice(&after, "DH4");
+    let geometry = Geometry::new(8192, 1, 1, 1024, 2).unwrap();
+    let ours = format::blank(geometry, dostype(1), "Fmt", WHEN).unwrap();
+    let used = |image: &[u8]| -> Vec<usize> {
+        (0..8192)
+            .filter(|b| image[b * 1024..(b + 1) * 1024].iter().any(|&x| x != 0))
+            .collect()
+    };
+    assert_eq!(used(theirs), used(&ours), "the blocks a blank volume uses");
+    assert_eq!(theirs[..1024], ours[..1024], "the boot block");
+    let root = 4096 * 1024;
+    let mut a = theirs[root..root + 1024].to_vec();
+    let mut b = ours[root..root + 1024].to_vec();
+    for raw in [&mut a, &mut b] {
+        raw[20..24].fill(0);
+        for back in [92usize, 40, 28] {
+            raw[1024 - back..1024 - back + 12].fill(0);
+        }
+        // `Format` names the first bitmap page at BSIZE-8 on a volume with
+        // no cache, and ADE writes 0 there, at every block size (BUG-031).
+        raw[1016..1020].fill(0);
+    }
+    assert_eq!(a, b, "the rootblock, datestamps aside");
+    // The bitmap by its map bits, set meaning free: each 1 KB page maps
+    // 8,160 blocks from block 2, its pages straight after the rootblock.
+    // AmigaDOS's bits past the volume's end may differ (SPEC §Repairing a
+    // volume), so only blocks of the volume are compared.
+    let free = |image: &[u8], block: usize| {
+        let index = block - 2;
+        let page = 4097 + index / 8160;
+        let at = page * 1024 + 4 + (index % 8160 / 32) * 4;
+        let word = ade_core::layers::endian::u32_at(image, at).unwrap();
+        word & (1 << (index % 32)) != 0
+    };
+    for block in 2..8192 {
+        assert_eq!(
+            free(theirs, block),
+            free(&ours, block),
+            "bitmap bit for block {block}"
+        );
+    }
+
+    // What AmigaDOS wrote, ADE reads; what it deleted, ADE puts back.
+    let mut s = Session::from_bytes(after).unwrap();
+    s.set_clock(Some(WHEN));
+    let ours_file = pattern(70_000, 73);
+    for (name, volume) in names.iter().zip(volumes) {
+        s.select_partition(name).unwrap();
+        if volume != "Fmt" {
+            assert!(
+                read_in_partition(s.bytes(), name, "Box/big.bin") == Some(big.clone()),
+                "{volume}"
+            );
+            let gone = s
+                .deleted()
+                .into_iter()
+                .find(|c| c.name == "gone.bin")
+                .unwrap_or_else(|| panic!("{volume}: the deleted file"));
+            s.undelete(gone.block).unwrap();
+            let moved = s.entry("Box/big.bin").unwrap();
+            s.rename(moved, b"moved.bin").unwrap();
+            let link = s.entry("Box/moved.bin").unwrap();
+            let root = s.root();
+            s.make_link(link, root, b"linked.bin").unwrap();
+        }
+        let root = s.root();
+        let folder = s.make_dir(root, b"New").unwrap();
+        s.add_file(folder, b"ours.bin", &ours_file).unwrap();
+    }
+    s.grow_partition("DH5", ade_core::create::PartitionSize::Rest)
+        .unwrap();
+    fs::write(&disk, s.bytes()).unwrap();
+    drop(s);
+
+    let theirs_file = pattern(90_000, 74);
+    let mut commands = String::new();
+    for v in volumes {
+        let _ = write!(
+            commands,
+            "C:Copy {v}:New/ours.bin SYS:out/{v}-ours\nC:Copy SYS:in/theirs {v}:New/theirs.bin\n"
+        );
+        if v != "Fmt" {
+            let _ = write!(
+                commands,
+                "C:Copy {v}:gone.bin SYS:out/{v}-gone\nC:Copy {v}:linked.bin SYS:out/{v}-linked\n"
+            );
+        }
+    }
+    commands.push_str("C:Info >SYS:out/info\n");
+    let outcome = run_with(
+        &setup,
+        "blocks-2",
+        (&[], &hardfile),
+        &[("theirs", &theirs_file)],
+        &commands,
+        Duration::from_secs(150),
+    )
+    .unwrap();
+    let info = fs::read_to_string(outcome.out.join("info")).unwrap_or_default();
+    let got = |name: String| fs::read(outcome.out.join(name)).ok();
+    for v in volumes {
+        assert!(
+            got(format!("{v}-ours")) == Some(ours_file.clone()),
+            "{v}\n{info}"
+        );
+        if v != "Fmt" {
+            assert!(
+                got(format!("{v}-gone")) == Some(small.clone()),
+                "{v} undeleted\n{info}"
+            );
+            assert!(
+                got(format!("{v}-linked")) == Some(big.clone()),
+                "{v} linked\n{info}"
+            );
+        }
+    }
+    let after = fs::read(&disk).unwrap();
+    for (name, volume) in names.iter().zip(volumes) {
+        assert!(
+            read_in_partition(&after, name, "New/theirs.bin") == Some(theirs_file.clone()),
+            "{volume}"
+        );
+        assert!(
+            partition_faults(&after, name).is_empty(),
+            "{volume}: {:?}",
+            partition_faults(&after, name)
+        );
+    }
+    assert!(info.contains("Sized"), "{info}");
+}

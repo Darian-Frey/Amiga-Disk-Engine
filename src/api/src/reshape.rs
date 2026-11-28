@@ -383,6 +383,7 @@ fn into_new(
         dostype: held.dostype.raw(),
         bootable: true,
         boot_priority: 0,
+        block_size: 512,
     };
     let table = NewTable {
         cylinders,
