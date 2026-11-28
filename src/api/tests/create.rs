@@ -373,7 +373,31 @@ fn a_blank_dircache_volume_has_an_empty_cache_for_its_root() {
     }
     // Without the dircache bit there is no cache, and the bitmap is at 881.
     let image = format::blank(Geometry::DD_FLOPPY, dostype(1), "Plain", WHEN).unwrap();
-    assert_eq!(image[880 * 512 + 504..880 * 512 + 508], [0, 0, 0, 0]);
+    // BSIZE-8 names that bitmap page, as `Format` names it (BUG-031).
+    assert_eq!(image[880 * 512 + 504..880 * 512 + 508], [0, 0, 3, 0x71]);
+}
+
+#[test]
+fn a_blank_volume_without_a_cache_names_its_first_bitmap_page_where_format_does() {
+    // BUG-031. The long at BSIZE-8 is the root's cache on `DOS\4`/`DOS\5`;
+    // on every other type Workbench 3.1's `Format`, run in FS-UAE, puts the
+    // first bitmap page there — 881 on a DD floppy formatted OFS or FFS.
+    for (geometry, root) in [(Geometry::DD_FLOPPY, 880usize), (Geometry::HD_FLOPPY, 1760)] {
+        for flags in [0u8, 1, 2, 3] {
+            let image = format::blank(geometry, dostype(flags), "Plain", WHEN).unwrap();
+            let long = |offset: usize| {
+                ade_core::layers::endian::u32_at(&image, root * 512 + offset).unwrap()
+            };
+            assert_eq!(long(512 - 196), root as u32 + 1, "DOS\\{flags}: the bitmap");
+            assert_eq!(
+                long(512 - 8),
+                root as u32 + 1,
+                "DOS\\{flags}: named again at BSIZE-8, as `Format` names it"
+            );
+            let health = ade_core::health::examine(image.clone());
+            assert!(health.is_sound(), "DOS\\{flags}: {:?}", health.findings);
+        }
+    }
 }
 
 #[test]

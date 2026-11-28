@@ -526,12 +526,16 @@ fn write_rootblock(
         }
     }
 
-    // `extension`: the root's cache chain, on a dircache volume.
-    if let Some(cache) = cache {
+    // `extension`: the root's cache chain, on a dircache volume. On any
+    // other, Workbench 3.1's `Format` names the first bitmap page here —
+    // measured in FS-UAE on OFS and FFS floppies (881) and on a 1 KB-block
+    // FFS partition (4097) — so ADE does too (BUG-031). Nothing reads it
+    // there, but a disk ADE formats should not be told from one `Format` made.
+    if let Some(first) = cache.or_else(|| bitmap.first().copied()) {
         let _ = put_u32(
             block,
             end.saturating_sub(8),
-            u32::try_from(cache).unwrap_or(0),
+            u32::try_from(first).unwrap_or(0),
         );
     }
     let _ = put_u32(block, end.saturating_sub(4), 1); // ST_ROOT

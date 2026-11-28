@@ -406,6 +406,16 @@ fn a_partition_grows_into_the_cylinders_after_it_and_its_files_with_it() {
         );
         assert_eq!(warnings(s.bytes(), "DH0"), Vec::<String>::new(), "{kind}");
         assert!(s.root() > old_root, "{kind}: the rootblock moved");
+        // BUG-031: the long at BSIZE-8 is the root's cache on a dircache
+        // volume, and the first bitmap page, as `Format` names it, on others.
+        let at = (usize::try_from(parts[0].1).unwrap() + s.root() as usize) * 512;
+        let long =
+            |offset: usize| ade_core::layers::endian::u32_at(s.bytes(), at + offset).unwrap();
+        if kind.ends_with("-dc") {
+            assert_ne!(long(512 - 8), long(512 - 196), "{kind}: its cache");
+        } else {
+            assert_eq!(long(512 - 8), long(512 - 196), "{kind}: the moved bitmap");
+        }
 
         // The grown volume takes files into its new blocks.
         let big = pattern(9_000_000, 9);
@@ -418,6 +428,30 @@ fn a_partition_grows_into_the_cylinders_after_it_and_its_files_with_it() {
             "{kind}: Undo takes it all back"
         );
     }
+}
+
+#[test]
+fn a_root_that_left_bsize_8_empty_is_grown_with_it_still_empty() {
+    // BUG-031: other formatters leave 0 where `Format` names the first
+    // bitmap page. Growing keeps what the volume had, so 0 stays 0.
+    let mut bytes = disk(24, &["DH0:6"]);
+    let first = usize::try_from(table(&bytes)[0].1).unwrap();
+    let root = session(bytes.clone()).root() as usize;
+    let at = (first + root) * 512;
+    let block = &mut bytes[at..at + 512];
+    block[504..508].fill(0);
+    block[0x14..0x18].fill(0);
+    let sum = ade_core::layers::block::checksum::normal_at(block, 0x14).unwrap();
+    ade_core::layers::endian::put_u32(block, 0x14, sum).unwrap();
+    let mut s = session(bytes);
+    // A file, so the old rootblock left in free space is not taken for a
+    // game's data (BUG-032).
+    s.add_file(s.root(), b"kept", b"kept").unwrap();
+    assert_eq!(warnings(s.bytes(), "DH0"), Vec::<String>::new());
+    s.grow_partition("DH0", PartitionSize::Rest).unwrap();
+    let at = (first + s.root() as usize) * 512;
+    assert_eq!(s.bytes()[at + 504..at + 508], [0, 0, 0, 0]);
+    assert_eq!(warnings(s.bytes(), "DH0"), Vec::<String>::new());
 }
 
 #[test]

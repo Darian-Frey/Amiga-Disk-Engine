@@ -10,11 +10,25 @@ Severity vocabulary: low | medium | high.
 
 ## Open
 
-### BUG-031 ADE's format leaves 0 where AmigaDOS's names the first bitmap page, on a volume with no directory cache
+### BUG-032 Growing an empty volume leaves its old rootblock and bitmap in free blocks, and the health report then calls them a game's data
 **Severity:** low
 **Status:** open
-**Found:** 2026-11-28, comparing AmigaDOS's blank 1 KB-block volume with ADE's (C-005).
-**Where:** [src/filesystem/src/format.rs](../src/filesystem/src/format.rs), the rootblock it writes.
+**Found:** 2026-11-28, writing BUG-031's grow test.
+**Where:** [src/filesystem/src/grow.rs](../src/filesystem/src/grow.rs) `grow_writes`.
+
+**What is wrong.** Growing frees the old rootblock and bitmap pages but leaves their bytes. On a volume with files nothing notices. On one with none, `free-blocks-hold-data` fires: a 6 MB FFS partition grown to the rest of a 24 MB disk reports 5 free blocks holding data (the old root at 6144 and its four bitmap pages), one of them "listed by a deleted file's header" — the old rootblock read as one. Present before BUG-031's fix as well.
+
+**What it costs.** A blank partition, once grown, reads as a game behind an empty volume, and the edit guard asks before writing to it. No data is at risk.
+
+**Correct behaviour.** Probably clear the blocks growing frees — as `Format` leaves them — so a grown blank volume reads as blank; to be decided, since every other edit leaves freed blocks as they were.
+
+## Fixed
+
+### BUG-031 ADE's format leaves 0 where AmigaDOS's names the first bitmap page, on a volume with no directory cache
+**Severity:** low
+**Status:** fixed
+**Found:** 2026-11-28, comparing AmigaDOS's blank 1 KB-block volume with ADE's (C-005). **Fixed** the same day.
+**Where:** [src/filesystem/src/format.rs](../src/filesystem/src/format.rs), the rootblock it writes; [src/filesystem/src/grow.rs](../src/filesystem/src/grow.rs), the rootblock it moves.
 
 **What is wrong.** The rootblock's long at `BSIZE-8` is where a `DOS\4`/`DOS\5` volume keeps its first cache block. On every other volume Workbench 3.1's `Format` writes the first bitmap page there — measured in FS-UAE on DD floppies formatted `FFS` and `OFS` (881) and on a 1 KB-block FFS partition (4097). ADE writes 0. The corpus is split — of FFS floppies without a cache, 216 have the page there and 74 have 0; of OFS, 386 and 2,832 — so other formatters leave 0 too.
 
@@ -22,7 +36,8 @@ Severity vocabulary: low | medium | high.
 
 **Correct behaviour.** Write the first bitmap page there, as `Format` does, on volumes with no cache — and decide what an edit that moves the bitmap (growing a volume) does with it.
 
-## Fixed
+**The fix.** Format writes the first bitmap page at `BSIZE-8` on every volume without a cache, at every block size; a dircache volume keeps its cache there. Growing a volume keeps what the field held: where it named the old first page it names the new one, and 0 stays 0, since other formatters leave it so. Checked against AmigaDOS: the FS-UAE comparison of a blank 1 KB-block volume no longer exempts the field, and passes.
+
 
 ### BUG-030 Opening an image lazily read the whole file anyway
 **Severity:** low

@@ -1738,7 +1738,8 @@ fn amigados_and_ade_read_and_write_each_others_larger_blocks() {
 
     // AmigaDOS's blank 1 KB volume, against ADE's of the same size: the same
     // blocks used, the boot block and bitmap the same, the rootblock the same
-    // but for its datestamps and checksum.
+    // but for its datestamps and checksum — BSIZE-8 included, which names
+    // the first bitmap page on both (BUG-031).
     let theirs = partition_slice(&after, "DH4");
     let geometry = Geometry::new(8192, 1, 1, 1024, 2).unwrap();
     let ours = format::blank(geometry, dostype(1), "Fmt", WHEN).unwrap();
@@ -1757,9 +1758,6 @@ fn amigados_and_ade_read_and_write_each_others_larger_blocks() {
         for back in [92usize, 40, 28] {
             raw[1024 - back..1024 - back + 12].fill(0);
         }
-        // `Format` names the first bitmap page at BSIZE-8 on a volume with
-        // no cache, and ADE writes 0 there, at every block size (BUG-031).
-        raw[1016..1020].fill(0);
     }
     assert_eq!(a, b, "the rootblock, datestamps aside");
     // The bitmap by its map bits, set meaning free: each 1 KB page maps

@@ -114,9 +114,18 @@ pub fn grow_writes<S: std::hash::BuildHasher>(
     used.insert(moved);
     let (pages, extensions) = place_bitmap(new, moved, &mut used)?;
 
+    // The long at BSIZE-8 is the root's first cache block on a dircache
+    // volume, and on others either 0 or — as `Format` leaves it — the first
+    // bitmap page (BUG-031). A page there moves with the bitmap; anything
+    // else is a cache, or 0, and stays.
+    let extension = u32_at(&root_raw, bsize.saturating_sub(8)).unwrap_or(0);
+    let names_page = extension != 0 && bitmap.blocks.first() == Some(&extension);
     let mut writes = bitmap_writes(new, &used, &pages, &extensions);
-    writes.insert(moved, moved_root(&root_raw, bsize, &pages, &extensions));
-    let first_cache = u32_at(&root_raw, bsize.saturating_sub(8)).unwrap_or(0);
+    writes.insert(
+        moved,
+        moved_root(&root_raw, bsize, &pages, &extensions, names_page),
+    );
+    let first_cache = if names_page { 0 } else { extension };
     reparent(image, new, &root_raw, first_cache, moved, &mut writes)?;
     Ok(writes)
 }
@@ -204,8 +213,15 @@ fn bitmap_writes(new: Geometry, used: &HashSet<u32>, pages: &[u32], extensions: 
     writes
 }
 
-/// The rootblock as it is, naming the new bitmap and marked valid.
-fn moved_root(root: &[u8], bsize: usize, pages: &[u32], extensions: &[u32]) -> Vec<u8> {
+/// The rootblock as it is, naming the new bitmap and marked valid — and, when
+/// `names_page`, naming its first page at BSIZE-8 as it named the old one.
+fn moved_root(
+    root: &[u8],
+    bsize: usize,
+    pages: &[u32],
+    extensions: &[u32],
+    names_page: bool,
+) -> Vec<u8> {
     let mut raw = root.to_vec();
     let first_page = bsize.saturating_sub(196);
     for slot in 0..25usize {
@@ -218,6 +234,10 @@ fn moved_root(root: &[u8], bsize: usize, pages: &[u32], extensions: &[u32]) -> V
     }
     let first_extension = extensions.first().copied().unwrap_or(0);
     let _ = put_u32(&mut raw, bsize.saturating_sub(96), first_extension);
+    if names_page {
+        let first = pages.first().copied().unwrap_or(0);
+        let _ = put_u32(&mut raw, bsize.saturating_sub(8), first);
+    }
     let _ = put_u32(&mut raw, bsize.saturating_sub(200), u32::MAX); // bm_flag: valid
     reseal(&mut raw);
     raw
