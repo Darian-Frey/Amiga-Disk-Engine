@@ -10,19 +10,22 @@ Severity vocabulary: low | medium | high.
 
 ## Open
 
+## Fixed
+
 ### BUG-032 Growing an empty volume leaves its old rootblock and bitmap in free blocks, and the health report then calls them a game's data
 **Severity:** low
-**Status:** open
-**Found:** 2026-11-28, writing BUG-031's grow test.
+**Status:** fixed
+**Found:** 2026-11-28, writing BUG-031's grow test. **Fixed** the same day.
 **Where:** [src/filesystem/src/grow.rs](../src/filesystem/src/grow.rs) `grow_writes`.
 
 **What is wrong.** Growing frees the old rootblock and bitmap pages but leaves their bytes. On a volume with files nothing notices. On one with none, `free-blocks-hold-data` fires: a 6 MB FFS partition grown to the rest of a 24 MB disk reports 5 free blocks holding data (the old root at 6144 and its four bitmap pages), one of them "listed by a deleted file's header" — the old rootblock read as one. Present before BUG-031's fix as well.
 
 **What it costs.** A blank partition, once grown, reads as a game behind an empty volume, and the edit guard asks before writing to it. No data is at risk.
 
-**Correct behaviour.** Probably clear the blocks growing frees — as `Format` leaves them — so a grown blank volume reads as blank; to be decided, since every other edit leaves freed blocks as they were.
+**Correct behaviour.** Clear the blocks growing frees, as `Format` leaves them, so a grown blank volume reads as blank.
 
-## Fixed
+**The fix.** Growing writes zeros over the old rootblock, bitmap pages and bitmap extension blocks the new volume does not reuse. Unlike the blocks other edits free, these were the volume's own structures, so nothing — a game's loader included — can be keeping data in them; and a stale rootblock is a header a carver would offer back. A grown blank OFS, FFS or dircache partition now has no findings at all, and Undo restores the blocks.
+
 
 ### BUG-031 ADE's format leaves 0 where AmigaDOS's names the first bitmap page, on a volume with no directory cache
 **Severity:** low

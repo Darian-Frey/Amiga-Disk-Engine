@@ -444,14 +444,38 @@ fn a_root_that_left_bsize_8_empty_is_grown_with_it_still_empty() {
     let sum = ade_core::layers::block::checksum::normal_at(block, 0x14).unwrap();
     ade_core::layers::endian::put_u32(block, 0x14, sum).unwrap();
     let mut s = session(bytes);
-    // A file, so the old rootblock left in free space is not taken for a
-    // game's data (BUG-032).
-    s.add_file(s.root(), b"kept", b"kept").unwrap();
     assert_eq!(warnings(s.bytes(), "DH0"), Vec::<String>::new());
     s.grow_partition("DH0", PartitionSize::Rest).unwrap();
     let at = (first + s.root() as usize) * 512;
     assert_eq!(s.bytes()[at + 504..at + 508], [0, 0, 0, 0]);
     assert_eq!(warnings(s.bytes(), "DH0"), Vec::<String>::new());
+}
+
+#[test]
+fn a_blank_partition_grown_is_still_blank() {
+    // BUG-032: the old rootblock and bitmap pages were left in free blocks,
+    // so a grown volume with no files read as a game behind an empty one.
+    for kind in ["ffs", "ofs", "ffs-dc"] {
+        let mut s = session(disk(24, &[&format!("DH0:6:{kind}")]));
+        let first = usize::try_from(table(s.bytes())[0].1).unwrap();
+        let old_root = s.root() as usize;
+        s.grow_partition("DH0", PartitionSize::Rest).unwrap();
+        assert_eq!(warnings(s.bytes(), "DH0"), Vec::<String>::new(), "{kind}");
+        // 6 MB is 12,288 blocks: the root at 6144 and four pages after it —
+        // after its cache, on a dircache volume, which stays the root's.
+        let pages = old_root + 1 + usize::from(kind.ends_with("-dc"));
+        for b in std::iter::once(old_root).chain(pages..pages + 4) {
+            let at = (first + b) * 512;
+            assert!(
+                s.bytes()[at..at + 512].iter().all(|&x| x == 0),
+                "{kind}: block {b} cleared"
+            );
+        }
+        // Not even the information that free blocks hold what deleting left.
+        let health = ade_core::health::examine_partition(s.bytes().to_vec(), Some("DH0"));
+        let codes: Vec<&str> = health.findings.iter().map(|f| f.code).collect();
+        assert_eq!(codes, Vec::<&str>::new(), "{kind}");
+    }
 }
 
 #[test]

@@ -127,6 +127,17 @@ pub fn grow_writes<S: std::hash::BuildHasher>(
     );
     let first_cache = if names_page { 0 } else { extension };
     reparent(image, new, &root_raw, first_cache, moved, &mut writes)?;
+    // The old rootblock and bitmap are cleared where the new volume does not
+    // reuse them. Left as they were, they are data in free blocks — on a
+    // volume with no files, what the health report reads as a game's, and an
+    // old rootblock a carver takes for a deleted header (BUG-032). They were
+    // the volume's own structures, so nothing else can be keeping them.
+    for &b in std::iter::once(&root)
+        .chain(&bitmap.blocks)
+        .chain(&bitmap.extensions)
+    {
+        writes.entry(b).or_insert_with(|| vec![0; bsize]);
+    }
     Ok(writes)
 }
 
