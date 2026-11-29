@@ -199,6 +199,7 @@ private slots:
     void theTreeSaysMoreAtAGlance();
     void theTreeSortsChoosesColumnsAndMarksLinks();
     void theTreeBadgesHealthAndBarsSpace();
+    void infoFilesShowTheirOwnIconsAsTheyComeIntoView();
     void eachRowSaysWhatItIs();
     void newDiskIsOfferedAndItsTypesComeFromTheEngine();
     void newDiskMakesAPartitionedHardDisk();
@@ -4504,6 +4505,7 @@ void TestMainWindow::timingOpenAndExpand() {
     clock.start();
     const QStringList paths = list.split(QLatin1Char(','));
     for (const QString &path : paths) window.openImage(path);
+    QApplication::processEvents();
     const qint64 opened = clock.elapsed();
     auto *tree = browser(window);
     QList<QTreeWidgetItem *> pending;
@@ -4517,6 +4519,87 @@ void TestMainWindow::timingOpenAndExpand() {
             if (item->child(c)->data(0, tree::RoleIsDir).toBool()) pending << item->child(c);
         }
     }
-    qWarning("TIMING %d images: opened in %lld ms; %d rows expanded in %lld ms", int(paths.size()),
-             opened, rows, clock.elapsed() - opened);
+    QApplication::processEvents();
+    const qint64 expanded = clock.elapsed() - opened;
+    // Every row brought on screen once, a page at a time: the most any
+    // drawing done as rows appear can cost (F-039).
+    QScrollBar *bar = tree->verticalScrollBar();
+    int pages = 0;
+    for (int at = 0; at <= bar->maximum(); at += std::max(1, bar->pageStep())) {
+        bar->setValue(at);
+        QApplication::processEvents();
+        ++pages;
+    }
+    qWarning("TIMING %d images: opened in %lld ms; %d rows expanded in %lld ms; %d pages "
+             "scrolled in %lld ms",
+             int(paths.size()), opened, rows, expanded, pages,
+             clock.elapsed() - opened - expanded);
+}
+
+namespace {
+// A Workbench icon, by hand: a 16 × 2 image of 2 planes, its top-left pixel
+// pen 1 and bottom-right pen 2, saved by Workbench 2 or later.
+QByteArray builtIcon() {
+    QByteArray icon(78, '\0');
+    icon[0] = char(0xE3);
+    icon[1] = char(0x10);
+    icon[3] = 1;
+    icon[17] = 4;
+    icon[25] = 1;
+    icon[47] = 1;
+    icon[48] = 3;
+    icon[58] = char(0x80);
+    QByteArray header(20, '\0');
+    header[5] = 16;
+    header[7] = 2;
+    header[9] = 2;
+    header[14] = 3;
+    icon += header;
+    icon += QByteArray("\x80\0\0\0\0\0\0\x01", 8);
+    return icon;
+}
+}  // namespace
+
+void TestMainWindow::infoFilesShowTheirOwnIconsAsTheyComeIntoView() {
+    // F-039, Phase 7 stage 3: an `.info` file's own Workbench icon, drawn
+    // when its row is on screen and not before.
+    QTemporaryDir dir;
+    const QString disk = blankDisk(dir, QStringLiteral("icons.adf"));
+    QStringList files;
+    for (int i = 0; i < 120; ++i) {
+        const QString path = dir.filePath(QStringLiteral("f%1").arg(i, 3, 10, QLatin1Char('0')));
+        writeFile(path, QByteArray("x"));
+        files << path;
+    }
+    writeFile(dir.filePath(QStringLiteral("a.info")), builtIcon());
+    writeFile(dir.filePath(QStringLiteral("zz.info")), builtIcon());
+    files << dir.filePath(QStringLiteral("a.info")) << dir.filePath(QStringLiteral("zz.info"));
+    MainWindow window;
+    window.resize(900, 360);
+    window.show();
+    window.openImage(disk);
+    auto *tree = browser(window);
+    QCOMPARE(window.addFiles(tree->topLevelItem(0), files), 122);
+    QApplication::processEvents();
+    QTreeWidgetItem *top = childNamed(tree->topLevelItem(0), QStringLiteral("a.info"));
+    QTreeWidgetItem *bottom = childNamed(tree->topLevelItem(0), QStringLiteral("zz.info"));
+    QVERIFY(top && bottom);
+    tree->scrollToItem(top);
+    QApplication::processEvents();
+    QApplication::processEvents();
+
+    // On screen: drawn, the theme's generic icon replaced.
+    QVERIFY(!top->data(0, tree::RoleIconPending).toBool());
+    const QImage drawn = top->icon(0).pixmap(16).toImage();
+    const QImage generic = bottom->icon(0).pixmap(16).toImage();
+    QVERIFY2(drawn != generic, "the icon's own picture");
+    // Off screen: not yet decoded.
+    QVERIFY(bottom->data(0, tree::RoleIconPending).toBool());
+
+    // Scrolled to, it is.
+    tree->scrollToItem(bottom);
+    QApplication::processEvents();
+    QApplication::processEvents();
+    QVERIFY(!bottom->data(0, tree::RoleIconPending).toBool());
+    QCOMPARE(bottom->icon(0).pixmap(16).toImage(), drawn);
 }

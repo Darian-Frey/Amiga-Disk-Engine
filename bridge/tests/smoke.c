@@ -481,6 +481,14 @@ int main(int argc, char **argv) {
             check(device == NULL || (ade_entry_blocks(device, 7, 1) == 0 &&
                                      ade_link_target(device, 7, 1) == NULL),
                   "nothing in a partition that is not there");
+            /* An icon's picture (F-039): none for a block that is no icon;
+               a null handle tolerated. */
+            uint32_t iw = 7, ih = 7;
+            check(device == NULL || ade_icon_image_open(device, 1, 0) == NULL, "no icon there");
+            check(ade_icon_image_pixels(NULL, &iw, &ih) == NULL && iw == 0 && ih == 0,
+                  "a null icon has no pixels");
+            ade_icon_image_shape(NULL, &iw, &ih);
+            ade_icon_image_free(NULL);
             /* Its table edited (F-038): every call, as C sees them. */
             const uint8_t fast[] = "Fast";
             AdeBytes fast_name = { fast, sizeof fast - 1 };

@@ -681,6 +681,115 @@ pub unsafe extern "C" fn ade_entry_blocks(
     })
 }
 
+/// A Workbench icon's picture for a file tree (F-039): its normal image with
+/// pen 0 transparent. Opaque to C.
+pub struct AdeIconImage {
+    picture: ade_core::decode::Picture,
+}
+
+/// The picture of the Workbench icon in the `.info` file at `block`, as
+/// Workbench drew it — its normal image, pen 0 transparent — for a small
+/// picture beside the file. Null when the file is not an icon with an image,
+/// or cannot be read. Release with [`ade_icon_image_free`].
+///
+/// # Safety
+/// `image` must be a live handle or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ade_icon_image_open(
+    image: *const AdeImage,
+    partition: u32,
+    block: u32,
+) -> *mut AdeIconImage {
+    with_image(image, std::ptr::null_mut(), |image| {
+        let bytes = with_volume(image, partition, |volume| {
+            let entry = volume.entry_at(block).ok()?;
+            Some(volume.read_file(&entry).ok()?.into_bytes())
+        });
+        bytes
+            .and_then(|b| ade_core::decode::icon_thumbnail(&b))
+            .map_or(std::ptr::null_mut(), |picture| {
+                Box::into_raw(Box::new(AdeIconImage { picture }))
+            })
+    })
+}
+
+/// The picture's `width * height` `0xAARRGGBB` pixels, borrowed until the
+/// handle is freed; null, with both sizes 0, for a null handle.
+///
+/// # Safety
+/// `icon` must be a live handle or null; `width` and `height` writable or
+/// null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ade_icon_image_pixels(
+    icon: *const AdeIconImage,
+    width: *mut u32,
+    height: *mut u32,
+) -> *const u32 {
+    guard(std::ptr::null(), || {
+        // SAFETY: the caller's contract; each is checked for null.
+        let found = unsafe { icon.as_ref() };
+        let (w, h, pixels) = found.map_or((0, 0, std::ptr::null()), |i| {
+            (
+                u32::try_from(i.picture.width).unwrap_or(0),
+                u32::try_from(i.picture.height).unwrap_or(0),
+                i.picture.argb.as_ptr(),
+            )
+        });
+        if let Some(out) = unsafe { width.as_mut() } {
+            *out = w;
+        }
+        if let Some(out) = unsafe { height.as_mut() } {
+            *out = h;
+        }
+        pixels
+    })
+}
+
+/// The shape of the picture's pixels as the Amiga showed them, width to
+/// height — 1 × 2 for an icon on a high-resolution screen. Both 0 for a null
+/// handle.
+///
+/// # Safety
+/// `icon` must be a live handle or null; `width` and `height` writable or
+/// null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ade_icon_image_shape(
+    icon: *const AdeIconImage,
+    width: *mut u32,
+    height: *mut u32,
+) {
+    guard((), || {
+        // SAFETY: the caller's contract; each is checked for null.
+        let (w, h) = unsafe { icon.as_ref() }.map_or((0, 0), |i| {
+            (
+                u32::from(i.picture.pixel_shape.0),
+                u32::from(i.picture.pixel_shape.1),
+            )
+        });
+        if let Some(out) = unsafe { width.as_mut() } {
+            *out = w;
+        }
+        if let Some(out) = unsafe { height.as_mut() } {
+            *out = h;
+        }
+    });
+}
+
+/// Release an icon picture.
+///
+/// # Safety
+/// `icon` must have come from [`ade_icon_image_open`] and not been freed, or
+/// be null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ade_icon_image_free(icon: *mut AdeIconImage) {
+    guard((), || {
+        if !icon.is_null() {
+            // SAFETY: the caller's contract: a pointer from `Box::into_raw`.
+            drop(unsafe { Box::from_raw(icon) });
+        }
+    });
+}
+
 /// Release an image opened by [`ade_image_open`].
 ///
 /// # Safety

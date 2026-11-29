@@ -10,7 +10,8 @@
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::arithmetic_side_effects,
-    reason = "test scaffolding"
+    clippy::indexing_slicing,
+    reason = "test scaffolding; an icon built by hand, byte by byte"
 )]
 
 use std::collections::BTreeMap;
@@ -29,6 +30,7 @@ fn every_corpus_icon_decodes_and_accounts_for_its_bytes() {
     paths.sort();
 
     let (mut icons, mut decoded, mut whole, mut failed) = (0usize, 0usize, 0usize, Vec::new());
+    let mut thumbnails = 0usize;
     let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
     for path in &paths {
         let Ok(image) = ade_core::Image::open(path) else {
@@ -62,6 +64,16 @@ fn every_corpus_icon_decodes_and_accounts_for_its_bytes() {
                     if let Some(p) = d.picture {
                         assert_eq!(p.argb.len(), p.width * p.height);
                     }
+                    // The tree's thumbnail (F-039): the normal image alone,
+                    // pen 0 transparent and every other pen opaque.
+                    if let Some(normal) = i.image.as_ref() {
+                        let t = ade_core::decode::icon_thumbnail(&bytes).unwrap();
+                        assert_eq!((t.width, t.height), (normal.width, normal.height));
+                        for (px, &pen) in t.argb.iter().zip(&normal.pens) {
+                            assert_eq!(*px >> 24 == 0, pen == 0, "{name}");
+                        }
+                        thumbnails += 1;
+                    }
                 }
                 Err(e) if intact => failed.push(format!(
                     "{}: {name}: {e}",
@@ -72,8 +84,8 @@ fn every_corpus_icon_decodes_and_accounts_for_its_bytes() {
         }
     }
     eprintln!(
-        "{icons} icons: {decoded} decoded, {whole} with every byte accounted for; {} intact \
-         files refused; {kinds:?}",
+        "{icons} icons: {decoded} decoded, {whole} with every byte accounted for, {thumbnails} \
+         thumbnails; {} intact files refused; {kinds:?}",
         failed.len()
     );
     for f in &failed {
@@ -85,4 +97,42 @@ fn every_corpus_icon_decodes_and_accounts_for_its_bytes() {
     assert!(decoded * 1000 >= icons * 999, "{decoded} of {icons}");
     assert!(whole * 1000 >= decoded * 999, "{whole} of {decoded}");
     assert!(failed.len() <= 10, "{failed:?}");
+}
+
+/// A minimal icon, by hand: a 16 × 2 image of 2 planes — plane 0's top-left
+/// pixel and plane 1's bottom-right set — for a Workbench 2 or later
+/// (`revision`), as `ade_object::icon`'s own tests build one.
+fn built(revision: u8) -> Vec<u8> {
+    let mut b = vec![0u8; 78];
+    b[0..2].copy_from_slice(&[0xE3, 0x10]);
+    b[3] = 1; // do_Version
+    b[17] = 4; // GFLG_GADGIMAGE
+    b[22..26].copy_from_slice(&[0, 0, 0, 1]); // GadgetRender
+    b[47] = revision; // do_Gadget.UserData's low byte
+    b[48] = 3; // WBTOOL
+    b[58..62].copy_from_slice(&[0x80, 0, 0, 0]); // no position
+    let mut img = vec![0u8; 20];
+    img[5] = 16; // width
+    img[7] = 2; // height
+    img[9] = 2; // depth
+    img[14] = 3; // PlanePick
+    b.extend_from_slice(&img);
+    b.extend_from_slice(&[0x80, 0, 0, 0, 0, 0, 0, 1]);
+    b
+}
+
+#[test]
+fn an_icons_thumbnail_is_its_normal_image_with_pen_0_transparent() {
+    let t = ade_core::decode::icon_thumbnail(&built(1)).unwrap();
+    assert_eq!((t.width, t.height, t.pixel_shape), (16, 2, (1, 2)));
+    assert_eq!(
+        t.argb.iter().filter(|&&p| p >> 24 != 0).count(),
+        2,
+        "two pens set"
+    );
+    // Pens 1 and 2 in Workbench 2's colours: black, then white.
+    assert_eq!(t.argb[0], 0xFF00_0000);
+    assert_eq!(t.argb[31], 0xFFFF_FFFF);
+    assert_eq!(t.argb[1], 0, "pen 0 is transparent");
+    assert!(ade_core::decode::icon_thumbnail(b"not an icon").is_none());
 }

@@ -483,6 +483,31 @@ public:
         ade_string_free(raw);
         return out;
     }
+    /// The Workbench icon in the `.info` file at `block`, drawn in its pixels'
+    /// true shape — twice as tall as wide on a high-resolution screen — with
+    /// pen 0 transparent (F-039). Null when it is not an icon with an image.
+    QImage iconImage(quint32 partition, quint32 block) const {
+        AdeIconImage *raw = ade_icon_image_open(m_raw, partition, block);
+        if (!raw) return {};
+        uint32_t width = 0;
+        uint32_t height = 0;
+        const uint32_t *pixels = ade_icon_image_pixels(raw, &width, &height);
+        QImage out;
+        if (pixels && width > 0 && height > 0 && width <= 1024 && height <= 1024) {
+            out = QImage(reinterpret_cast<const uchar *>(pixels), static_cast<int>(width),
+                         static_cast<int>(height), static_cast<int>(width * 4),
+                         QImage::Format_ARGB32)
+                      .copy();
+            uint32_t sw = 1;
+            uint32_t sh = 1;
+            ade_icon_image_shape(raw, &sw, &sh);
+            if (sw > 0 && sh > 0 && (sw != 1 || sh != 1)) {
+                out = out.scaled(static_cast<int>(width * sw), static_cast<int>(height * sh));
+            }
+        }
+        ade_icon_image_free(raw);
+        return out;
+    }
     /// The blocks an entry uses; 0 when it cannot be read.
     quint32 entryBlocks(quint32 partition, quint32 block) const {
         return ade_entry_blocks(m_raw, partition, block);

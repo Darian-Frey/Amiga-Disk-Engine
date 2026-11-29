@@ -221,6 +221,21 @@ char     *ade_link_target(const AdeImage *image, uint32_t partition, uint32_t bl
  * data blocks; anything else its header alone. 0 when it cannot be read. */
 uint32_t  ade_entry_blocks(const AdeImage *image, uint32_t partition, uint32_t block);
 
+/* The Workbench icon in the `.info` file at `block`, as Workbench drew it —
+ * its normal image in the screen's colours, pen 0 transparent — for a small
+ * picture beside the file. NULL when the file is not an icon with an image.
+ * Free with ade_icon_image_free. */
+typedef struct AdeIconImage AdeIconImage;
+AdeIconImage   *ade_icon_image_open(const AdeImage *image, uint32_t partition, uint32_t block);
+/* width * height 0xAARRGGBB pixels, borrowed until the handle is freed. */
+const uint32_t *ade_icon_image_pixels(const AdeIconImage *icon, uint32_t *width,
+                                      uint32_t *height);
+/* The shape of a pixel, width to height: 1x2 on a high-resolution screen —
+ * draw it so, or the icon looks flattened. */
+void            ade_icon_image_shape(const AdeIconImage *icon, uint32_t *width,
+                                     uint32_t *height);
+void            ade_icon_image_free(AdeIconImage *icon);
+
 /* A device's partition table, or NULL if it has no Rigid Disk Block — which is
  * most images, and not a fault. Free with ade_partitions_free.
  *

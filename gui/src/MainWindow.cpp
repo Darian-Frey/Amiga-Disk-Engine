@@ -1162,7 +1162,19 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
             [this, takeSelection] { takeSelection(m_tree, m_results); });
     connect(m_results, &QTreeWidget::itemSelectionChanged, this,
             [this, takeSelection] { takeSelection(m_results, m_tree); });
+    // Workbench icons are drawn a screenful at a time, after whatever moved
+    // the screen: decoding every `.info` a folder holds as it opens would be
+    // the cost IMP-008 took out of the tree (F-039).
+    m_icons = new QTimer(this);
+    m_icons->setSingleShot(true);
+    m_icons->setInterval(0);
+    connect(m_icons, &QTimer::timeout, this, &MainWindow::drawVisibleIcons);
+    connect(m_tree->verticalScrollBar(), &QScrollBar::valueChanged, m_icons,
+            qOverload<>(&QTimer::start));
+    connect(m_tree, &QTreeWidget::itemCollapsed, m_icons, qOverload<>(&QTimer::start));
+    m_tree->viewport()->installEventFilter(this);
     connect(m_tree, &QTreeWidget::itemExpanded, this, [this](QTreeWidgetItem *item) {
+        m_icons->start();
         if (item->data(0, RolePopulated).toBool()) return;
         item->setData(0, RolePopulated, true);
         const Open *open = imageFor(item);
@@ -1464,6 +1476,44 @@ void MainWindow::showColumnMenu(const QPoint &where) {
     menu.exec(m_tree->header()->mapToGlobal(where));
 }
 
+QIcon MainWindow::thumbnail(const QImage &picture) {
+    // Fitted into the tree's square, centred, smoothly scaled: an icon is
+    // drawn larger than a row, and its aspect — already in true pixel
+    // shape — is kept.
+    QIcon out;
+    for (const int size : {16, 32}) {
+        QPixmap canvas(size, size);
+        canvas.fill(Qt::transparent);
+        const QImage fitted =
+            picture.scaled(size, size, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        QPainter painter(&canvas);
+        painter.drawImage((size - fitted.width()) / 2, (size - fitted.height()) / 2, fitted);
+        painter.end();
+        out.addPixmap(canvas);
+    }
+    return out;
+}
+
+void MainWindow::drawVisibleIcons() {
+    const int bottom = m_tree->viewport()->height();
+    for (QTreeWidgetItem *item = m_tree->itemAt(QPoint(1, 1)); item;
+         item = m_tree->itemBelow(item)) {
+        if (m_tree->visualItemRect(item).top() > bottom) break;
+        if (!item->data(0, RoleIconPending).toBool()) continue;
+        item->setData(0, RoleIconPending, false);
+        Open *open = imageFor(item);
+        if (!open) continue;
+        const QPair<quint32, quint32> key{partitionOf(item), item->data(0, RoleBlock).toUInt()};
+        auto found = open->icons.find(key);
+        if (found == open->icons.end()) {
+            const QImage picture = open->image.iconImage(key.first, key.second);
+            found = open->icons.insert(key, picture.isNull() ? QIcon() : thumbnail(picture));
+        }
+        // An icon ADE cannot draw keeps the theme's.
+        if (!found->isNull()) item->setIcon(ColName, *found);
+    }
+}
+
 void MainWindow::fillBlocks() {
     // Only the entries read so far: a folder is read when it is opened, and
     // populating it then fills the column while it shows (IMP-008).
@@ -1637,6 +1687,9 @@ void MainWindow::populate(QTreeWidgetItem *parent, const Open &open, quint32 par
         } else if (!isVolume) {
             const quint32 kind = open.image.fileKind(partition, entry.block);
             item->setIcon(ColName, kindIcon(static_cast<int>(kind)));
+            if (kind == ADE_FILE_ICON && entry.kind == ADE_ENTRY_FILE) {
+                item->setData(0, RoleIconPending, true);
+            }
             item->setText(ColKind, QString::fromUtf8(ade_file_kind_name(kind)));
             item->setToolTip(ColName, QStringLiteral("%1 — %2").arg(
                                           item->text(ColName),
@@ -1679,6 +1732,7 @@ void MainWindow::populate(QTreeWidgetItem *parent, const Open &open, quint32 par
     // alphabetical order rather than the order they were opened in.
     if (parent) {
         parent->sortChildren(m_sortColumn, m_sortOrder);
+        if (m_icons) m_icons->start();
         // A folder, once read, says how much is in it (F-039). Not before:
         // counting unread folders would read them, and the tree reads a
         // folder only when it is opened (IMP-008).
@@ -4210,6 +4264,8 @@ bool MainWindow::redoEdit() {
 }
 
 void MainWindow::reloadImage(Open &open) {
+    // An edit may have put another file at a block an icon was drawn from.
+    open.icons.clear();
     QTreeWidgetItem *root = nullptr;
     for (int i = 0; i < m_tree->topLevelItemCount(); ++i) {
         QTreeWidgetItem *item = m_tree->topLevelItem(i);
@@ -4853,6 +4909,10 @@ void MainWindow::findInAssembly() {
 }
 
 bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
+    // A taller tree shows more rows: their icons too (F-039).
+    if (m_tree && watched == m_tree->viewport() && event->type() == QEvent::Resize && m_icons) {
+        m_icons->start();
+    }
     if (m_asm && (watched == m_asm->viewport() || watched == m_asm)) {
         // The name under the cursor, as names are written: letters, digits,
         // `_` and `.`.

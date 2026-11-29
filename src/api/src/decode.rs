@@ -247,6 +247,44 @@ fn system_file(name: &[u8], bytes: &[u8]) -> Option<Result<Decoded, NotDecoded>>
 const WORKBENCH_1: [u32; 4] = [0x00_55AA, 0xFF_FFFF, 0x00_0022, 0xFF_8800];
 const WORKBENCH_2: [u32; 4] = [0xAA_AAAA, 0x00_0000, 0xFF_FFFF, 0x66_88BB];
 
+/// The picture a Workbench icon file shows on Workbench — its normal image,
+/// in the screen's first four colours, with pen 0 left transparent, as it is
+/// drawn over a window that is pen 0 itself — for a small picture beside the
+/// file in a tree (F-039). `None` for a file that is not an icon, or an icon
+/// with no image.
+#[must_use]
+pub fn icon_thumbnail(bytes: &[u8]) -> Option<Picture> {
+    let icon = icon::parse(bytes).ok()?;
+    let normal = icon.image.as_ref()?;
+    let palette = if icon.revision == 0 {
+        WORKBENCH_1
+    } else {
+        WORKBENCH_2
+    };
+    let argb = normal
+        .pens
+        .iter()
+        .map(|&pen| {
+            if pen == 0 {
+                return 0;
+            }
+            let rgb = palette.get(usize::from(pen)).copied().unwrap_or_else(|| {
+                // As the Decoded view draws them: a grey per pen past four.
+                let level = 0xC0u32.saturating_sub(u32::from(pen).saturating_mul(3) & 0xBF);
+                level << 16 | level << 8 | level
+            });
+            0xFF00_0000 | rgb
+        })
+        .collect();
+    Some(Picture {
+        caption: "The icon, as Workbench drew it".to_owned(),
+        width: normal.width,
+        height: normal.height,
+        argb,
+        pixel_shape: (1, 2),
+    })
+}
+
 fn icon_decoded(i: &Icon) -> Decoded {
     let (palette, which) = if i.revision == 0 {
         (WORKBENCH_1, "Workbench 1.x")

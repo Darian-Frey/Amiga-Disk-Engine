@@ -56,6 +56,9 @@ constexpr int RoleDate = Qt::UserRole + 8;
 /// Where a disk, partition or note row stands among its siblings: kept
 /// whatever column the tree is sorted by.
 constexpr int RoleOrder = Qt::UserRole + 9;
+/// A `.info` file whose own Workbench icon is still to be drawn in place of
+/// the theme's (F-039): drawn when its row is on screen.
+constexpr int RoleIconPending = Qt::UserRole + 10;
 }  // namespace tree
 
 class MapView;
@@ -311,6 +314,9 @@ private:
         /// that hold data (IMP-019); asked once each for as long as the disk
         /// is open, since one partition's answer is not another's (IMP-024).
         QSet<quint32> freeDataAllowed;
+        /// Workbench icons drawn so far, by partition and block, until an
+        /// edit changes the disk (F-039).
+        QHash<QPair<quint32, quint32>, QIcon> icons;
     };
 
     void addImageRoot(Open &open);
@@ -364,6 +370,10 @@ private:
     void showColumnMenu(const QPoint &where);
     /// Fill the Blocks column for every entry read so far.
     void fillBlocks();
+    /// Draw the Workbench icons of the `.info` rows on screen (F-039).
+    void drawVisibleIcons();
+    /// The icon an `.info` file's own picture makes, sized for the tree.
+    static QIcon thumbnail(const QImage &picture);
     /// Draw the map of `open`'s disk, or of its partition `partition`.
     void buildMap(const Open &open, quint32 partition = ADE_WHOLE_IMAGE);
     /// Where a partition is on its disk, in bytes, and its block size: the
@@ -447,6 +457,9 @@ private:
     QVector<HexRegion> m_diskRegions;
     /// Polls the scroll position while a whole disk is shown.
     QTimer *m_follow = nullptr;
+    /// Gathers scrolling, opening and resizing into one pass over what is
+    /// on screen, for the Workbench icons (F-039).
+    QTimer *m_icons = nullptr;
     /// The last top line acted on, so a tick that changed nothing costs one
     /// comparison.
     int m_topLine = -1;

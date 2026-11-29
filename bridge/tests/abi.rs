@@ -3745,3 +3745,74 @@ fn a_tree_row_asks_how_full_how_healthy_and_where_a_link_leads() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn an_info_file_gives_its_icon_for_a_tree() {
+    // F-039: an `.info` file's own Workbench icon, its normal image with pen 0
+    // transparent, in its pixels' shape.
+    let dir = std::env::temp_dir().join(format!("ade-abi-icon-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = CString::new(dir.join("icon.adf").to_str().unwrap()).unwrap();
+    let kind = CString::new("ffs").unwrap();
+    let name = CString::new("Icons").unwrap();
+    // A 16 × 2 image of 2 planes, by hand, as the icon module's tests build one.
+    let mut icon = vec![0u8; 78];
+    icon[0..2].copy_from_slice(&[0xE3, 0x10]);
+    icon[3] = 1;
+    icon[17] = 4;
+    icon[22..26].copy_from_slice(&[0, 0, 0, 1]);
+    icon[47] = 1;
+    icon[48] = 3;
+    icon[58..62].copy_from_slice(&[0x80, 0, 0, 0]);
+    let mut header = vec![0u8; 20];
+    header[5] = 16;
+    header[7] = 2;
+    header[9] = 2;
+    header[14] = 3;
+    icon.extend_from_slice(&header);
+    icon.extend_from_slice(&[0x80, 0, 0, 0, 0, 0, 0, 1]);
+    // SAFETY: valid strings and buffers; handles freed once.
+    unsafe {
+        assert_eq!(
+            ade::ade_create(path.as_ptr(), kind.as_ptr(), name.as_ptr(), 0, 0),
+            AdeResult::Ok
+        );
+        let image = ade::ade_image_open(path.as_ptr(), std::ptr::null(), std::ptr::null_mut());
+        let mut block = 0u32;
+        assert_eq!(
+            ade::ade_edit_add_file(
+                image,
+                WHOLE,
+                ade::ade_image_root_block(image),
+                bytes_of(b"Tool.info"),
+                ade::AdeBytes {
+                    data: icon.as_ptr(),
+                    len: icon.len(),
+                },
+                &raw mut block,
+                std::ptr::null_mut()
+            ),
+            AdeResult::Ok
+        );
+        let found = ade::ade_icon_image_open(image, WHOLE, block);
+        assert!(!found.is_null());
+        let (mut w, mut h) = (0u32, 0u32);
+        let pixels = ade::ade_icon_image_pixels(found, &raw mut w, &raw mut h);
+        assert_eq!((w, h), (16, 2));
+        let all = std::slice::from_raw_parts(pixels, 32);
+        assert_eq!(all.iter().filter(|&&p| p >> 24 != 0).count(), 2);
+        let (mut sw, mut sh) = (0u32, 0u32);
+        ade::ade_icon_image_shape(found, &raw mut sw, &raw mut sh);
+        assert_eq!((sw, sh), (1, 2));
+        ade::ade_icon_image_free(found);
+
+        // Not an icon, or no image: nothing; null tolerated.
+        assert!(ade::ade_icon_image_open(image, WHOLE, ade::ade_image_root_block(image)).is_null());
+        assert!(ade::ade_icon_image_pixels(std::ptr::null(), &raw mut w, &raw mut h).is_null());
+        assert_eq!((w, h), (0, 0));
+        ade::ade_icon_image_free(std::ptr::null_mut());
+        ade::ade_image_free(image);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
