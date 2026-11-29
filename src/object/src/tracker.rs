@@ -67,6 +67,9 @@ pub struct Sample {
     pub repeat: (usize, usize),
     /// The start of its data, to `KEPT` bytes, for drawing.
     pub data: Vec<i8>,
+    /// Where its data begins in the file: all of it, to be heard, is the
+    /// file's `length` bytes from here, or as many as the file holds.
+    pub start: usize,
 }
 
 impl Sample {
@@ -200,6 +203,7 @@ pub fn parse(bytes: &[u8]) -> Result<Module, NotAModule> {
                 .take(KEPT)
                 .map(|&b| i8::from_ne_bytes([b]))
                 .collect(),
+            start: data_at,
         });
         data_at = data_end;
     }
@@ -468,6 +472,11 @@ mod tests {
         assert_eq!(s.repeat, (4, 4));
         assert!(s.loops());
         assert_eq!(s.data, vec![0, 40, 80, 120, 127, 64, 0, -64]);
+        assert_eq!(
+            s.start,
+            1084 + 2 * 1024,
+            "after the header and two patterns"
+        );
         assert_eq!(m.used().count(), 1);
         // Two patterns of 64 rows, played through once.
         assert!((m.seconds - 128.0 * ROW).abs() < 1e-9);

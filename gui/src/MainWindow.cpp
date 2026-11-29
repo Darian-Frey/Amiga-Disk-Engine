@@ -832,7 +832,10 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
         if (index < 0 || index >= m_sounds.size()) return;
         const ade::Decoded::Sound &sound = m_sounds.at(index);
         if (m_player->play(sound.samples, sound.rate)) {
-            statusBar()->showMessage(QStringLiteral("Playing %1").arg(sound.name.toLower()));
+            // "The sound", "Sample 2, lead": begun in the middle of a sentence.
+            QString what = sound.name;
+            if (!what.isEmpty()) what[0] = what[0].toLower();
+            statusBar()->showMessage(QStringLiteral("Playing %1").arg(what));
         } else {
             statusBar()->showMessage(QStringLiteral("There is no audio output to play it on"));
         }

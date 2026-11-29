@@ -80,6 +80,7 @@ fn corpus_modules_agree_with_libopenmpt() {
 
     let (mut modules, mut title_agree, mut time_agree, mut name_agree) =
         (0usize, 0usize, 0usize, 0usize);
+    let (mut instruments, mut longest) = (0usize, 0usize);
     for path in &paths {
         let Ok(image) = ade_core::Image::open(path) else {
             continue;
@@ -99,6 +100,25 @@ fn corpus_modules_agree_with_libopenmpt() {
             let m = tracker::parse(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
             let _ = m.fields();
             modules += 1;
+            // Every instrument the file holds data for can be played, and
+            // begins with exactly its bytes — the whole sample, not the part
+            // kept for drawing.
+            let sounds = ade_core::decode::sounds(&bytes);
+            let held: Vec<_> = m.used().filter(|(_, s)| s.start < bytes.len()).collect();
+            assert_eq!(sounds.len(), held.len(), "{}: {name}", path.display());
+            for ((_, s), sound) in held.iter().zip(&sounds) {
+                let end = (s.start + s.length).min(bytes.len());
+                let ours: Vec<u8> = sound.samples.iter().map(|v| v.to_ne_bytes()[0]).collect();
+                assert_eq!(
+                    ours[..end - s.start],
+                    bytes[s.start..end],
+                    "{}: {name}",
+                    path.display()
+                );
+                assert!((7_822..=8_713).contains(&sound.rate), "{}", sound.rate);
+                instruments += 1;
+                longest = longest.max(s.length);
+            }
             let Some((title, theirs, seconds)) = libopenmpt(&bytes, &scratch) else {
                 continue;
             };
@@ -144,6 +164,7 @@ fn corpus_modules_agree_with_libopenmpt() {
     eprintln!(
         "{modules} modules: {title_agree} titles, {time_agree} playing times, {name_agree} name lists agree"
     );
+    eprintln!("{instruments} instruments playable, the longest {longest} bytes");
     assert!(modules >= 359, "{modules}");
     assert_eq!((title_agree, time_agree), (modules, modules));
     assert_eq!(name_agree, modules);

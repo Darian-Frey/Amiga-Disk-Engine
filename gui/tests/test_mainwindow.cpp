@@ -143,6 +143,7 @@ private slots:
     void aFileTheDecodedViewDoesNotKnowSaysWhatItDoes();
     void aSoundIsConvertedToWhatTheDeviceTakes();
     void aSoundInTheDecodedViewCanBePlayedAndStopped();
+    void aModulesInstrumentsCanEachBePlayed();
     void theDiskRowShowsItsBootCodeAndAFolderSaysItHasNone();
     void anImageIsARootWithItsEntriesBeneath();
     void aFileSelectionFillsTheHexView();
@@ -3458,6 +3459,58 @@ void TestMainWindow::aSoundInTheDecodedViewCanBePlayedAndStopped() {
     // A link to a sound that is not there does nothing.
     emit view->anchorClicked(QUrl(QStringLiteral("ade-decoded:play/7")));
     QVERIFY(!player->isPlaying());
+}
+
+void TestMainWindow::aModulesInstrumentsCanEachBePlayed() {
+    // A four-channel module of one pattern and two silent instruments,
+    // "lead" and an unnamed one, each 4,000 bytes: half a second at C-2.
+    QByteArray module(1084, '\0');
+    module.replace(0, 4, "tune");
+    module.replace(20, 4, "lead");
+    for (int at : {20, 50}) {
+        module[at + 22] = char(2000 >> 8);
+        module[at + 23] = char(2000 & 0xFF);
+        module[at + 25] = 64;
+    }
+    module[950] = 1;
+    module.replace(1080, 4, "M.K.");
+    module += QByteArray(1024 + 2 * 4000, '\0');
+
+    QTemporaryDir dir;
+    const QString disk = blankDisk(dir, QStringLiteral("modules.adf"));
+    const QString host = dir.filePath(QStringLiteral("mod.tune"));
+    writeFile(host, module);
+    MainWindow window;
+    window.setDiscardConfirmation([](const QString &) { return true; });
+    window.openImage(disk);
+    QCOMPARE(window.addFiles(browser(window)->topLevelItem(0), {host}), 1);
+    QTreeWidgetItem *row = childNamed(browser(window)->topLevelItem(0), QStringLiteral("mod.tune"));
+    QVERIFY(row);
+
+    QTextBrowser *view = showDecoded(window, row);
+    QVERIFY(view);
+    const QString text = view->toPlainText();
+    QVERIFY2(text.contains(QStringLiteral("Sample 1, lead: 0.48 seconds at")), qPrintable(text));
+    QVERIFY2(text.contains(QStringLiteral("Sample 2: 0.48 seconds at")), qPrintable(text));
+    QVERIFY2(text.contains(QStringLiteral("8,287")) || text.contains(QStringLiteral("8287")),
+             qPrintable(text));
+    QVERIFY(view->toHtml().contains(QStringLiteral("ade-decoded:play/1")));
+
+    auto *player = window.findChild<SoundPlayer *>();
+    QVERIFY(player);
+    emit view->anchorClicked(QUrl(QStringLiteral("ade-decoded:play/1")));
+    if (player->isPlaying()) {
+        QCOMPARE(window.statusBar()->currentMessage(), QStringLiteral("Playing sample 2"));
+        // Another instrument stops the first and plays.
+        emit view->anchorClicked(QUrl(QStringLiteral("ade-decoded:play/0")));
+        QVERIFY(player->isPlaying());
+        QCOMPARE(window.statusBar()->currentMessage(), QStringLiteral("Playing sample 1, lead"));
+        emit view->anchorClicked(QUrl(QStringLiteral("ade-decoded:stop")));
+        QVERIFY(!player->isPlaying());
+    } else {
+        QCOMPARE(window.statusBar()->currentMessage(),
+                 QStringLiteral("There is no audio output to play it on"));
+    }
 }
 
 void TestMainWindow::aFileTheDecodedViewDoesNotKnowSaysWhatItDoes() {

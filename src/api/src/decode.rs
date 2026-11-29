@@ -67,10 +67,14 @@ pub struct Sound {
 }
 
 /// The sounds a file holds that can be played — an IFF 8SVX sound's first
-/// octave, of its first channel — or none. A compressed body is not
-/// decoded, so it gives none, as it gives no waveform.
+/// octave, of its first channel, or each instrument of a ProTracker module
+/// — or none. A compressed body is not decoded, so it gives none, as it
+/// gives no waveform.
 #[must_use]
 pub fn sounds(bytes: &[u8]) -> Vec<Sound> {
+    if tracker::is_module(bytes) {
+        return tracker::parse(bytes).map_or_else(|_| Vec::new(), |m| instruments(bytes, &m));
+    }
     if !svx::is_svx(bytes) {
         return Vec::new();
     }
@@ -85,6 +89,62 @@ pub fn sounds(bytes: &[u8]) -> Vec<Sound> {
         rate: u32::from(s.rate),
         samples: s.samples,
     }]
+}
+
+/// A PAL Amiga's audio clock, in ticks a second: a channel plays a sample
+/// every `period` ticks.
+const PAL_CLOCK: f64 = 7_093_789.2;
+
+/// ProTracker's period for C-2, the note an instrument is tried at.
+const C2_PERIOD: f64 = 428.0;
+
+/// A module's instruments, each as ProTracker plays C-2 on a PAL Amiga —
+/// 8,287 samples a second, moved by its finetune, eighths of a semitone.
+/// One that loops plays through and then its loop until a second has
+/// passed, as a held note would; a loop alone is often a few milliseconds.
+/// All of each sample is read from the file, not the part kept for drawing.
+fn instruments(bytes: &[u8], m: &tracker::Module) -> Vec<Sound> {
+    let mut out = Vec::new();
+    for (n, s) in m.used() {
+        let end = s.start.saturating_add(s.length).min(bytes.len());
+        let Some(data) = bytes.get(s.start.min(end)..end) else {
+            continue;
+        };
+        if data.is_empty() {
+            continue;
+        }
+        let rate_f = PAL_CLOCK / (2.0 * C2_PERIOD) * (f64::from(s.finetune) / 96.0).exp2();
+        // 7,822 to 8,713 over every finetune, -8 to 7: nothing is cut.
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a positive rate of a few thousand"
+        )]
+        let rate = rate_f.round() as u32;
+        let mut samples: Vec<i8> = data.iter().map(|&b| i8::from_ne_bytes([b])).collect();
+        let (loop_at, loop_len) = s.repeat;
+        let held = usize::try_from(rate).unwrap_or(usize::MAX);
+        if s.loops() && loop_at.saturating_add(loop_len) <= samples.len() {
+            let part = samples
+                .get(loop_at..loop_at.saturating_add(loop_len))
+                .unwrap_or(&[])
+                .to_vec();
+            while samples.len() < held && !part.is_empty() {
+                samples.extend_from_slice(&part);
+            }
+        }
+        let name = if s.name.trim().is_empty() {
+            format!("Sample {n}")
+        } else {
+            format!("Sample {n}, {}", s.name.trim())
+        };
+        out.push(Sound {
+            name,
+            rate,
+            samples,
+        });
+    }
+    out
 }
 
 /// Why a file was not decoded.
@@ -795,6 +855,57 @@ mod tests {
         assert_eq!(sounds(&svx_bytes(8000, 0, &[])).len(), 0);
         assert_eq!(sounds(b"FORM\0\0\0\x04ILBM").len(), 0);
         assert_eq!(sounds(b"FORM\0\0\0\x048SVX").len(), 0);
+    }
+
+    /// A four-channel module of one pattern and two instruments: "lead",
+    /// 5,000 bytes counting up, not looping; and an unnamed one of 8 bytes
+    /// at finetune -1 looping its last 4.
+    fn module_bytes() -> Vec<u8> {
+        let mut m = vec![0u8; 1084];
+        let lead = 20;
+        m[lead..lead + 4].copy_from_slice(b"lead");
+        m[lead + 22..lead + 24].copy_from_slice(&2500u16.to_be_bytes());
+        m[lead + 25] = 64;
+        let chip = 50;
+        m[chip + 22..chip + 24].copy_from_slice(&4u16.to_be_bytes());
+        m[chip + 24] = 0x0F;
+        m[chip + 25] = 64;
+        m[chip + 26..chip + 28].copy_from_slice(&2u16.to_be_bytes());
+        m[chip + 28..chip + 30].copy_from_slice(&2u16.to_be_bytes());
+        m[950] = 1;
+        m[1080..1084].copy_from_slice(b"M.K.");
+        m.extend([0u8; 1024]);
+        m.extend((0..5000u32).map(|i| u8::try_from(i % 256).unwrap()));
+        m.extend([0, 10, 20, 30, 40, 50, 60, 70]);
+        m
+    }
+
+    #[test]
+    fn a_modules_instruments_play_as_protracker_plays_c2() {
+        let s = sounds(&module_bytes());
+        assert_eq!(s.len(), 2);
+        // All of it, from the file: past the 4,096 bytes kept for drawing.
+        assert_eq!(s[0].name, "Sample 1, lead");
+        assert_eq!(s[0].rate, 8287, "7,093,789.2 / (2 x 428)");
+        assert_eq!(s[0].samples.len(), 5000);
+        assert_eq!(
+            s[0].samples[4999],
+            i8::from_ne_bytes([135]),
+            "4,999 mod 256"
+        );
+        // A finetune of -1 is an eighth of a semitone flat; a loop is held
+        // for a second, its whole sample first and then the loop again.
+        assert_eq!(s[1].name, "Sample 2");
+        assert_eq!(s[1].rate, 8228);
+        assert_eq!(s[1].samples[..8], [0, 10, 20, 30, 40, 50, 60, 70]);
+        assert_eq!(s[1].samples[8..12], [40, 50, 60, 70]);
+        assert!(s[1].samples.len() >= 8228 && s[1].samples.len() < 8228 + 4);
+        // A file cut short plays what it holds.
+        let mut short = module_bytes();
+        short.truncate(1084 + 1024 + 100);
+        let s = sounds(&short);
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].samples.len(), 100);
     }
 
     #[test]
