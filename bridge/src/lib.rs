@@ -321,6 +321,11 @@ pub struct AdeImage {
     /// — where writing over free blocks that hold data has been allowed,
     /// handed to the session each time an edit selects one (IMP-024).
     free_data_allowed: std::collections::HashSet<u32>,
+    /// Findings by severity, by partition — `ADE_WHOLE_IMAGE` for a disk that
+    /// is its own volume — each examined at most once until an edit changes
+    /// the disk (F-039). A badge on every row asks; examining again each time
+    /// doubled the cost of opening a large disk.
+    severity: std::sync::Mutex<std::collections::HashMap<u32, Option<ade_core::SeverityCounts>>>,
 }
 
 /// A directory listing or a whole-volume walk, owned by the caller until freed.
@@ -450,6 +455,8 @@ pub unsafe extern "C" fn ade_image_open(
         let inspection = input.inspect();
         let report = input.examine(None);
         let findings = report.findings.len();
+        let report_counts = Some(ade_core::SeverityCounts::of(&report));
+        let examined = report.examined.is_some();
         let free_holding_data = report.bitmap.as_ref().map_or(0, |b| b.free_holding_data);
         let kind = report.kind;
         // A container ADE cannot mount still gets a handle: the caller wants
@@ -461,6 +468,16 @@ pub unsafe extern "C" fn ade_image_open(
         // not its file falls back to reading whole on its own.
         drop(input);
         let handle = Image::open_lazy(&path).ok();
+        // What the open's own check found, kept by severity for the tree's
+        // badge; a partitioned disk's findings are every partition's,
+        // examined with no partition named, it is its first partition that is
+        // (BUG-037).
+        let mut severity = std::collections::HashMap::new();
+        if inspection.partitions.is_empty() {
+            severity.insert(ADE_WHOLE_IMAGE, report_counts.filter(|_| examined));
+        }
+        let findings =
+            whole_findings(handle.as_ref(), &inspection, &mut severity).unwrap_or(findings);
         let container = CString::new(inspection.detection.kind.to_string()).unwrap_or_default();
         let absent = inspection
             .volume_absent
@@ -482,7 +499,185 @@ pub unsafe extern "C" fn ade_image_open(
             session: None,
             group_depth: 0,
             free_data_allowed: std::collections::HashSet::new(),
+            severity: std::sync::Mutex::new(severity),
         }))
+    })
+}
+
+/// Every partition's findings added together, on a partitioned disk; `None`
+/// for anything else, whose own report already counts them.
+fn whole_findings(
+    handle: Option<&Image>,
+    inspection: &Inspection,
+    kept: &mut std::collections::HashMap<u32, Option<ade_core::SeverityCounts>>,
+) -> Option<usize> {
+    if inspection.partitions.is_empty() {
+        return None;
+    }
+    let handle = handle?;
+    let mut total = 0usize;
+    for index in 0..inspection.partitions.len() {
+        let Ok(i) = u32::try_from(index) else { break };
+        let counts = ade_core::severity_counts(handle, Some(&index.to_string()));
+        if let Some(c) = counts {
+            total = total
+                .saturating_add(c.errors)
+                .saturating_add(c.warnings)
+                .saturating_add(c.notes);
+        }
+        kept.insert(i, counts);
+    }
+    Some(total)
+}
+
+/// What a file tree shows as a bar on a disk or partition row: blocks its
+/// bitmap covers and marks used (F-039).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AdeUsage {
+    /// Blocks the bitmap covers.
+    pub blocks: u64,
+    /// Of those, marked in use.
+    pub used: u64,
+    /// False where no volume mounts or its bitmap does not cover it.
+    pub known: bool,
+}
+
+/// A volume's findings by severity, for a badge (F-039).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AdeSeverityCounts {
+    /// Findings that would lose or corrupt data.
+    pub errors: u32,
+    /// Findings that are odd, or signs of past trouble.
+    pub warnings: u32,
+    /// Findings that are no problem.
+    pub notes: u32,
+    /// False when nothing could be examined.
+    pub known: bool,
+}
+
+/// A partition index as the engine names it, or `None` for the whole image.
+fn wanted(partition: u32) -> Option<String> {
+    (partition != ADE_WHOLE_IMAGE).then(|| partition.to_string())
+}
+
+/// How full partition `partition`'s volume is — or, with [`ADE_WHOLE_IMAGE`],
+/// the image's own volume, or every partition's together — counted from its
+/// bitmap without examining it (F-039).
+///
+/// # Safety
+/// `image` must be a live handle or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ade_volume_usage(image: *const AdeImage, partition: u32) -> AdeUsage {
+    with_image(image, AdeUsage::default(), |image| {
+        let Some(handle) = image.image.as_ref() else {
+            return AdeUsage::default();
+        };
+        ade_core::tree::volume_usage(handle, wanted(partition).as_deref()).map_or_else(
+            AdeUsage::default,
+            |u| AdeUsage {
+                blocks: u.covered,
+                used: u.used,
+                known: true,
+            },
+        )
+    })
+}
+
+/// Partition `partition`'s findings by severity — or, with
+/// [`ADE_WHOLE_IMAGE`], the image's own volume's, or every partition's
+/// together (F-039, BUG-037). Examines the volume, so it costs what a health
+/// check costs.
+///
+/// # Safety
+/// `image` must be a live handle or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ade_severity_counts(
+    image: *const AdeImage,
+    partition: u32,
+) -> AdeSeverityCounts {
+    with_image(image, AdeSeverityCounts::default(), |image| {
+        let Some(handle) = image.image.as_ref() else {
+            return AdeSeverityCounts::default();
+        };
+        let to32 = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        let Ok(mut kept) = image.severity.lock() else {
+            return AdeSeverityCounts::default();
+        };
+        let mut one = |p: u32| -> Option<ade_core::SeverityCounts> {
+            *kept
+                .entry(p)
+                .or_insert_with(|| ade_core::severity_counts(handle, wanted(p).as_deref()))
+        };
+        // The whole of a partitioned disk is its partitions together.
+        let counts = if partition == ADE_WHOLE_IMAGE && !image.inspection.partitions.is_empty() {
+            let mut sum: Option<ade_core::SeverityCounts> = None;
+            for index in 0..image.inspection.partitions.len() {
+                let Ok(i) = u32::try_from(index) else { break };
+                if let Some(c) = one(i) {
+                    let s = sum.get_or_insert_with(ade_core::SeverityCounts::default);
+                    s.errors = s.errors.saturating_add(c.errors);
+                    s.warnings = s.warnings.saturating_add(c.warnings);
+                    s.notes = s.notes.saturating_add(c.notes);
+                }
+            }
+            sum
+        } else {
+            one(partition)
+        };
+        counts.map_or_else(AdeSeverityCounts::default, |c| AdeSeverityCounts {
+            errors: to32(c.errors),
+            warnings: to32(c.warnings),
+            notes: to32(c.notes),
+            known: true,
+        })
+    })
+}
+
+/// What the link at `block` leads to, as UTF-8: a hard link's target as a
+/// path from the volume's root, a soft link's path as stored. Null for
+/// anything else. Free with [`ade_string_free`].
+///
+/// # Safety
+/// `image` must be a live handle or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ade_link_target(
+    image: *const AdeImage,
+    partition: u32,
+    block: u32,
+) -> *mut c_char {
+    with_image(image, std::ptr::null_mut(), |image| {
+        let Some(handle) = image.image.as_ref() else {
+            return std::ptr::null_mut();
+        };
+        let Some(path) = ade_core::tree::link_target(handle, wanted(partition).as_deref(), block)
+        else {
+            return std::ptr::null_mut();
+        };
+        // Latin-1 to UTF-8: every byte is a character of the same number.
+        let text: String = path.iter().map(|&b| char::from(b)).collect();
+        CString::new(text).map_or(std::ptr::null_mut(), CString::into_raw)
+    })
+}
+
+/// How many blocks the entry at `block` uses: a file its header, extension
+/// and data blocks; anything else its header. 0 when it cannot be read.
+///
+/// # Safety
+/// `image` must be a live handle or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ade_entry_blocks(
+    image: *const AdeImage,
+    partition: u32,
+    block: u32,
+) -> u32 {
+    with_image(image, 0, |image| {
+        image
+            .image
+            .as_ref()
+            .and_then(|h| ade_core::tree::entry_blocks(h, wanted(partition).as_deref(), block))
+            .map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX))
     })
 }
 
@@ -2800,6 +2995,24 @@ fn refresh(image: &mut AdeImage) {
         .as_ref()
         .and_then(|s| CString::new(s.as_str()).ok());
     image.image = session.image().ok();
+    // The edit may have changed any count: kept again from this check, and
+    // each partition's afresh.
+    let mut severity = std::collections::HashMap::new();
+    if image.inspection.partitions.is_empty() {
+        severity.insert(
+            ADE_WHOLE_IMAGE,
+            report
+                .examined
+                .is_some()
+                .then(|| ade_core::SeverityCounts::of(&report)),
+        );
+    }
+    if let Some(all) = whole_findings(image.image.as_ref(), &image.inspection, &mut severity) {
+        image.findings = all;
+    }
+    if let Ok(mut kept) = image.severity.lock() {
+        *kept = severity;
+    }
     image.identified = None;
 }
 

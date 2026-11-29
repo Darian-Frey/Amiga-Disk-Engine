@@ -40,6 +40,11 @@
 #include <QScreen>
 #include <QStyle>
 #include <QLabel>
+#include <QMenu>
+#include <QPainter>
+#include <QSet>
+#include <QSettings>
+#include <optional>
 #include <QLocale>
 #include <QPushButton>
 #include <QIcon>
@@ -188,6 +193,153 @@ QIcon driveIcon(bool hardDisk, bool readable = true) {
     return dimmed;
 }
 
+// `base` with `emblem` drawn small at its lower right: a link's arrow, a
+// health badge (F-039).
+QIcon withEmblem(const QIcon &base, const QIcon &emblem) {
+    QIcon out;
+    QSet<int> done;
+    for (const int wanted : {16, 22, 32}) {
+        QPixmap pixmap = base.pixmap(wanted);
+        // A theme with fewer sizes hands back a smaller one; the emblem goes
+        // by what came, once per size, or it lands off the edge.
+        const int size = static_cast<int>(pixmap.width() / pixmap.devicePixelRatio());
+        if (pixmap.isNull() || done.contains(size)) continue;
+        done.insert(size);
+        QPainter painter(&pixmap);
+        const int small = std::max(8, size / 2 + 1);
+        painter.drawPixmap(size - small, size - small, emblem.pixmap(small));
+        painter.end();
+        out.addPixmap(pixmap);
+    }
+    return out;
+}
+
+// The arrow a link's icon carries: the theme's, or one drawn.
+QIcon linkEmblem() {
+    if (QIcon::hasThemeIcon(QStringLiteral("emblem-symbolic-link"))) {
+        return QIcon::fromTheme(QStringLiteral("emblem-symbolic-link"));
+    }
+    QPixmap pixmap(16, 16);
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setBrush(QColor(250, 250, 250));
+    painter.setPen(QPen(QColor(40, 40, 40), 1));
+    painter.drawRoundedRect(QRectF(0.5, 0.5, 15, 15), 3, 3);
+    painter.setPen(QPen(QColor(40, 40, 40), 2));
+    painter.drawLine(QPointF(4, 12), QPointF(11, 5));
+    painter.drawLine(QPointF(6, 5), QPointF(11, 5));
+    painter.drawLine(QPointF(11, 5), QPointF(11, 10));
+    painter.end();
+    return QIcon(pixmap);
+}
+
+// The badge for a volume's findings, or a null icon for none worth one.
+QIcon healthBadge(const AdeSeverityCounts &counts) {
+    if (!counts.known || (counts.errors == 0 && counts.warnings == 0)) return {};
+    const bool error = counts.errors > 0;
+    const QString name = error ? QStringLiteral("dialog-error") : QStringLiteral("dialog-warning");
+    if (QIcon::hasThemeIcon(name)) return QIcon::fromTheme(name);
+    // No theme icon: a red or amber disc with a mark, drawn — the style's own
+    // can be empty, and a badge that draws nothing says nothing.
+    QPixmap pixmap(16, 16);
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(QPen(QColor(40, 40, 40), 1));
+    painter.setBrush(error ? QColor(220, 50, 50) : QColor(240, 170, 30));
+    painter.drawEllipse(QRectF(0.5, 0.5, 15, 15));
+    painter.setPen(QPen(Qt::white, 2));
+    painter.drawLine(QPointF(8, 4), QPointF(8, 9));
+    painter.drawPoint(QPointF(8, 12));
+    painter.end();
+    return QIcon(pixmap);
+}
+
+// What a badge stands for, in words, or empty.
+QString healthWords(const AdeSeverityCounts &counts) {
+    if (!counts.known || (counts.errors == 0 && counts.warnings == 0)) return {};
+    QStringList parts;
+    if (counts.errors > 0) {
+        parts << QStringLiteral("%1 error%2").arg(counts.errors).arg(counts.errors == 1 ? "" : "s");
+    }
+    if (counts.warnings > 0) {
+        parts << QStringLiteral("%1 warning%2")
+                     .arg(counts.warnings)
+                     .arg(counts.warnings == 1 ? "" : "s");
+    }
+    return QStringLiteral("Health: %1").arg(parts.join(", "));
+}
+
+// How full, in words, or empty.
+QString usageWords(const AdeUsage &usage) {
+    if (!usage.known || usage.blocks == 0) return {};
+    return QStringLiteral("%1% full: %2 of %3 blocks in use")
+        .arg(usage.used * 100 / usage.blocks)
+        .arg(usage.used)
+        .arg(usage.blocks);
+}
+
+// A row of the tree, sorted as the tree is (F-039): folders before files and
+// disks, partitions and notes where they were, in either direction; then by
+// the column chosen, its number where it has one, and then by name.
+class TreeItem : public QTreeWidgetItem {
+public:
+    using QTreeWidgetItem::QTreeWidgetItem;
+
+    bool operator<(const QTreeWidgetItem &other) const override {
+        const QTreeWidget *tree = treeWidget();
+        const int column = tree ? tree->sortColumn() : tree::ColName;
+        const bool descending =
+            tree && tree->header()->sortIndicatorOrder() == Qt::DescendingOrder;
+        // Qt sorts descending by asking whether `other` is less; a rank that
+        // must hold either way is turned around with it.
+        const auto kept = [descending](qlonglong a, qlonglong b) {
+            return descending ? a > b : a < b;
+        };
+        const QVariant mine = data(0, tree::RoleOrder);
+        const QVariant theirs = other.data(0, tree::RoleOrder);
+        if (mine.isValid() || theirs.isValid()) {
+            const qlonglong a = mine.isValid() ? mine.toLongLong() : -1;
+            const qlonglong b = theirs.isValid() ? theirs.toLongLong() : -1;
+            if (a != b) return kept(a, b);
+        }
+        const int rankA = data(0, tree::RoleIsDir).toBool() ? 0 : 1;
+        const int rankB = other.data(0, tree::RoleIsDir).toBool() ? 0 : 1;
+        if (rankA != rankB) return kept(rankA, rankB);
+        const auto byName = [this, &other] {
+            return QString::compare(text(tree::ColName), other.text(tree::ColName),
+                                    Qt::CaseInsensitive) < 0;
+        };
+        const auto number = [&](int role) -> std::optional<bool> {
+            const QVariant a = data(column, role);
+            const QVariant b = other.data(column, role);
+            if (!a.isValid() || !b.isValid()) return std::nullopt;
+            if (a.toULongLong() == b.toULongLong()) return std::nullopt;
+            return a.toULongLong() < b.toULongLong();
+        };
+        switch (column) {
+            case tree::ColSize:
+            case tree::ColBlocks:
+                if (const auto less = number(tree::RoleSize)) return *less;
+                break;
+            case tree::ColDate:
+                if (const auto less = number(tree::RoleDate)) return *less;
+                break;
+            case tree::ColProtection:
+            case tree::ColKind: {
+                const int c = QString::compare(text(column), other.text(column),
+                                               Qt::CaseInsensitive);
+                if (c != 0) return c < 0;
+                break;
+            }
+            default:
+                break;
+        }
+        return byName();
+    }
+};
+
 QIcon kindIcon(int kind) {
     const char *name = nullptr;
     switch (kind) {
@@ -292,9 +444,10 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
             [this](QTreeWidgetItem *target, const QList<QTreeWidgetItem *> &rows) {
                 moveItems(target, rows);
             });
-    m_tree->setColumnCount(4);
+    m_tree->setColumnCount(ColumnCount);
     m_tree->setHeaderLabels({QStringLiteral("Name"), QStringLiteral("Size"),
-                             QStringLiteral("Modified"), QStringLiteral("Protection")});
+                             QStringLiteral("Modified"), QStringLiteral("Protection"),
+                             QStringLiteral("Kind"), QStringLiteral("Blocks")});
     m_tree->header()->setStretchLastSection(false);
     m_tree->header()->setSectionResizeMode(ColName, QHeaderView::Stretch);
     // The other three hold fixed-width content — a size, a timestamp, and
@@ -326,6 +479,38 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
         ColDate, fixedMetrics.horizontalAdvance(QStringLiteral("1990-09-20 17:10:20")) + padding);
     m_tree->setColumnWidth(ColProtection,
                            fixedMetrics.horizontalAdvance(QStringLiteral("hsparwed")) + padding);
+    m_tree->header()->setSectionResizeMode(ColKind, QHeaderView::Interactive);
+    m_tree->header()->setSectionResizeMode(ColBlocks, QHeaderView::Fixed);
+    m_tree->setColumnWidth(ColKind, metrics.horizontalAdvance(QStringLiteral("preferences file")) +
+                                        padding);
+    m_tree->setColumnWidth(ColBlocks, metrics.horizontalAdvance(QStringLiteral("9999999")) + padding);
+    // Any column sorts by a click on its header, folders first and disks in
+    // the order they were opened (F-039). Not by sorting on insertion: that
+    // re-sorts the whole tree as each row goes in (IMP-008).
+    m_tree->header()->setSectionsClickable(true);
+    m_tree->header()->setSortIndicatorShown(true);
+    m_tree->header()->setSortIndicator(ColName, Qt::AscendingOrder);
+    connect(m_tree->header(), &QHeaderView::sortIndicatorChanged, this,
+            [this](int column, Qt::SortOrder order) {
+                m_sortColumn = column;
+                m_sortOrder = order;
+                m_tree->sortItems(column, order);
+            });
+    // Which columns show is the person's to choose, from the header's menu,
+    // and remembered (F-039). Kind and Blocks start hidden.
+    m_tree->header()->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_tree->header(), &QWidget::customContextMenuRequested, this,
+            &MainWindow::showColumnMenu);
+    {
+        const QSettings settings;
+        const QVariant hidden = settings.value(QStringLiteral("tree/hiddenColumns"));
+        const QList<QVariant> list =
+            hidden.isValid() ? hidden.toList() : QList<QVariant>{int(ColKind), int(ColBlocks)};
+        for (const QVariant &c : list) {
+            const int column = c.toInt();
+            if (column > ColName && column < ColumnCount) m_tree->setColumnHidden(column, true);
+        }
+    }
     m_tree->setUniformRowHeights(true);
     // Banded, as the Atari engine's tree was: long listings are easier to
     // follow across four columns.
@@ -1074,7 +1259,8 @@ void MainWindow::addImageRoot(Open &open) {
     // Each image is a root in the tree. Even with one open this costs a click,
     // but it is what lets a second image be opened without displacing the
     // first — and search results are only meaningful once that is true.
-    auto *root = new QTreeWidgetItem(m_tree);
+    auto *root = new TreeItem(m_tree);
+    root->setData(0, RoleOrder, static_cast<qlonglong>(open.index));
     root->setData(0, RoleImage, static_cast<qulonglong>(open.index));
     root->setData(0, RoleIsDir, true);
     root->setData(0, RolePopulated, true);
@@ -1092,7 +1278,6 @@ void MainWindow::addImageRoot(Open &open) {
     // The dataset's name goes in the tooltip beside the path: the row itself
     // is already carrying the file, the container and the volume, and a TOSEC
     // name is eighty characters on its own.
-    root->setToolTip(ColName, rootToolTip(open));
 
     QFont bold = m_tree->font();
     bold.setBold(true);
@@ -1143,7 +1328,8 @@ void MainWindow::addKindRow(QTreeWidgetItem *root, const Open &open) {
     default:
         return;
     }
-    auto *note = new QTreeWidgetItem(root);
+    auto *note = new TreeItem(root);
+    note->setData(0, RoleOrder, static_cast<qlonglong>(1) << 40);
     // The row above says what the disk is; this says where to look instead,
     // and the tooltip why.
     note->setText(ColName, QStringLiteral("Nothing to list here: %1").arg(where));
@@ -1239,12 +1425,69 @@ void MainWindow::decorateDisk(QTreeWidgetItem *root, const Open &open) const {
     const bool hardDisk = open.image.partitions() ||
                           open.image.container().contains(QStringLiteral("hard"),
                                                           Qt::CaseInsensitive);
-    root->setIcon(ColName, driveIcon(hardDisk, open.image.hasVolume() || hardDisk));
+    // A badge for findings, a bar for space, and both in words in the
+    // tooltip — on a hard disk, every partition's together (F-039, BUG-037).
+    const AdeSeverityCounts counts = open.image.severityCounts(ADE_WHOLE_IMAGE);
+    const AdeUsage usage = open.image.usage(ADE_WHOLE_IMAGE);
+    QIcon icon = driveIcon(hardDisk, open.image.hasVolume() || hardDisk);
+    if (const QIcon badge = healthBadge(counts); !badge.isNull()) icon = withEmblem(icon, badge);
+    root->setIcon(ColName, icon);
+    root->setData(ColName, treerow::RoleUsage,
+                  usage.known ? QVariantList{qulonglong(usage.used), qulonglong(usage.blocks)}
+                              : QVariant());
+    QStringList tip{rootToolTip(open)};
+    for (const QString &line : {healthWords(counts), usageWords(usage)}) {
+        if (!line.isEmpty()) tip << line;
+    }
+    root->setToolTip(ColName, tip.join(QStringLiteral("\n")));
+}
+
+void MainWindow::setColumnShown(int column, bool shown) {
+    if (column <= ColName || column >= ColumnCount) return;
+    m_tree->setColumnHidden(column, !shown);
+    if (shown && column == ColBlocks) fillBlocks();
+    QList<QVariant> hidden;
+    for (int c = ColName + 1; c < ColumnCount; ++c) {
+        if (m_tree->isColumnHidden(c)) hidden << c;
+    }
+    QSettings().setValue(QStringLiteral("tree/hiddenColumns"), hidden);
+}
+
+void MainWindow::showColumnMenu(const QPoint &where) {
+    QMenu menu(this);
+    for (int c = ColName + 1; c < ColumnCount; ++c) {
+        QAction *action = menu.addAction(m_tree->headerItem()->text(c));
+        action->setCheckable(true);
+        action->setChecked(!m_tree->isColumnHidden(c));
+        connect(action, &QAction::toggled, this, [this, c](bool on) { setColumnShown(c, on); });
+    }
+    menu.exec(m_tree->header()->mapToGlobal(where));
+}
+
+void MainWindow::fillBlocks() {
+    // Only the entries read so far: a folder is read when it is opened, and
+    // populating it then fills the column while it shows (IMP-008).
+    for (QTreeWidgetItemIterator it(m_tree); *it; ++it) {
+        QTreeWidgetItem *item = *it;
+        if (item->isFirstColumnSpanned() || !item->data(0, RoleBlock).isValid() ||
+            item->data(ColBlocks, RoleSize).isValid() ||
+            item->text(ColSize) == QStringLiteral("volume")) {
+            continue;
+        }
+        const Open *open = imageFor(item);
+        if (!open) continue;
+        const quint32 blocks =
+            open->image.entryBlocks(partitionOf(item), item->data(0, RoleBlock).toUInt());
+        if (blocks == 0) continue;
+        item->setText(ColBlocks, QString::number(blocks));
+        item->setData(ColBlocks, RoleSize, qulonglong(blocks));
+    }
 }
 
 void MainWindow::addPartition(QTreeWidgetItem *root, const Open &open, quint32 index,
                               const AdePartition &partition) {
-    auto *item = new QTreeWidgetItem(root);
+    auto *item = new TreeItem(root);
+    item->setData(0, RoleOrder, static_cast<qlonglong>(index));
     const QString name = ade::latin1(partition.name);
     item->setData(0, RoleImage, static_cast<qulonglong>(open.index));
     item->setData(0, RolePartition, index);
@@ -1271,7 +1514,24 @@ void MainWindow::addPartition(QTreeWidgetItem *root, const Open &open, quint32 i
     // Its drive name bold, the rest quieter (F-039); a partition ADE cannot
     // read has its icon dimmed.
     item->setData(ColName, treerow::RoleNameLength, static_cast<int>(name.size()));
-    item->setIcon(ColName, driveIcon(true, partition.mounts));
+    QIcon icon = driveIcon(true, partition.mounts);
+    QStringList tip;
+    if (partition.mounts) {
+        const AdeSeverityCounts counts = open.image.severityCounts(index);
+        const AdeUsage usage = open.image.usage(index);
+        if (const QIcon badge = healthBadge(counts); !badge.isNull()) {
+            icon = withEmblem(icon, badge);
+        }
+        if (usage.known) {
+            item->setData(ColName, treerow::RoleUsage,
+                          QVariantList{qulonglong(usage.used), qulonglong(usage.blocks)});
+        }
+        for (const QString &line : {healthWords(counts), usageWords(usage)}) {
+            if (!line.isEmpty()) tip << line;
+        }
+    }
+    item->setIcon(ColName, icon);
+    if (!tip.isEmpty()) item->setToolTip(ColName, tip.join(QStringLiteral("\n")));
 
     QFont bold = m_tree->font();
     bold.setBold(true);
@@ -1342,7 +1602,7 @@ void MainWindow::populate(QTreeWidgetItem *parent, const Open &open, quint32 par
         // is on the disk, and never a folder — opening it would list the disk
         // inside itself, one level deeper on every click.
         const bool isVolume = entry.kind == ADE_ENTRY_VOLUME;
-        auto *item = parent ? new QTreeWidgetItem(parent) : new QTreeWidgetItem(m_tree);
+        auto *item = parent ? new TreeItem(parent) : new TreeItem(m_tree);
         item->setText(ColName, ade::latin1(entry.name));
         item->setText(ColSize, isDir     ? QString{}
                                : isVolume ? QStringLiteral("volume")
@@ -1358,6 +1618,9 @@ void MainWindow::populate(QTreeWidgetItem *parent, const Open &open, quint32 par
                                             "holds no file data."));
         }
         item->setText(ColDate, formatDate(entry.days, entry.mins, entry.ticks));
+        item->setData(ColDate, RoleDate,
+                      qulonglong(entry.days) * 1440 * 3000 + qulonglong(entry.mins) * 3000 +
+                          entry.ticks);
         item->setText(ColProtection, formatProtection(entry.protection));
         item->setFont(ColDate, m_fixed);
         item->setFont(ColProtection, m_fixed);
@@ -1370,13 +1633,38 @@ void MainWindow::populate(QTreeWidgetItem *parent, const Open &open, quint32 par
         // engine names the kind from the file's contents.
         if (isDir) {
             item->setIcon(ColName, kindIcon(-1));
+            item->setText(ColKind, QStringLiteral("folder"));
         } else if (!isVolume) {
             const quint32 kind = open.image.fileKind(partition, entry.block);
             item->setIcon(ColName, kindIcon(static_cast<int>(kind)));
+            item->setText(ColKind, QString::fromUtf8(ade_file_kind_name(kind)));
             item->setToolTip(ColName, QStringLiteral("%1 — %2").arg(
                                           item->text(ColName),
                                           QString::fromUtf8(ade_file_kind_name(kind))));
         }
+        // A link carries the usual arrow, and says where it leads (F-039).
+        const bool isLink = entry.kind == ADE_ENTRY_LINK_FILE ||
+                            entry.kind == ADE_ENTRY_LINK_DIR || entry.kind == ADE_ENTRY_SOFT_LINK;
+        if (isLink) {
+            item->setIcon(ColName, withEmblem(item->icon(ColName), linkEmblem()));
+            const QString target = open.image.linkTarget(partition, entry.block);
+            const QString kindOf = entry.kind == ADE_ENTRY_SOFT_LINK ? QStringLiteral("soft link")
+                                                                     : QStringLiteral("hard link");
+            item->setToolTip(ColName,
+                             target.isEmpty()
+                                 ? QStringLiteral("%1 — a %2 that leads nowhere readable")
+                                       .arg(item->text(ColName), kindOf)
+                                 : QStringLiteral("%1 — %2 to %3")
+                                       .arg(item->text(ColName), kindOf, target));
+        }
+        if (!isVolume && !m_tree->isColumnHidden(ColBlocks)) {
+            const quint32 blocks = open.image.entryBlocks(partition, entry.block);
+            if (blocks > 0) {
+                item->setText(ColBlocks, QString::number(blocks));
+                item->setData(ColBlocks, RoleSize, qulonglong(blocks));
+            }
+        }
+        item->setTextAlignment(ColBlocks, Qt::AlignRight | Qt::AlignVCenter);
 
         if (isDir) {
             // A placeholder child makes the expander appear; the real children
@@ -1390,7 +1678,7 @@ void MainWindow::populate(QTreeWidgetItem *parent, const Open &open, quint32 par
     // level, which would reorder the images themselves and leave them in
     // alphabetical order rather than the order they were opened in.
     if (parent) {
-        parent->sortChildren(ColName, Qt::AscendingOrder);
+        parent->sortChildren(m_sortColumn, m_sortOrder);
         // A folder, once read, says how much is in it (F-039). Not before:
         // counting unread folders would read them, and the tree reads a
         // folder only when it is opened (IMP-008).
@@ -1400,7 +1688,7 @@ void MainWindow::populate(QTreeWidgetItem *parent, const Open &open, quint32 par
                                                 : QStringLiteral("%1 items").arg(count));
         }
     } else {
-        m_tree->sortItems(ColName, Qt::AscendingOrder);
+        m_tree->sortItems(m_sortColumn, m_sortOrder);
     }
 }
 
@@ -3962,7 +4250,6 @@ void MainWindow::reloadImage(Open &open) {
     qDeleteAll(root->takeChildren());
 
     decorateDisk(root, open);
-    root->setToolTip(ColName, rootToolTip(open));
     // A hard disk's volumes are its partitions', rebuilt as they were first
     // built; anything else is its own volume.
     const ade::Partitions partitions = open.image.partitions();

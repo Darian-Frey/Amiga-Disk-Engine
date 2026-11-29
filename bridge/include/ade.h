@@ -184,8 +184,42 @@ AdeBytes ade_image_volume_name(const AdeImage *image);
 uint32_t ade_image_root_block(const AdeImage *image);
 /* What the dataset called this image, or empty. Borrowed from the handle. */
 AdeBytes ade_image_identified(const AdeImage *image);
-/* How many findings a health check reports. */
+/* How many findings a health check reports — on a partitioned disk, every
+ * partition's together (BUG-037). */
 size_t   ade_image_finding_count(const AdeImage *image);
+
+/* --- What a file tree shows on its rows (F-039) ------------------------ */
+
+/* How full a volume is, counted from its bitmap without examining it:
+ * partition `partition`'s, or with ADE_WHOLE_IMAGE the image's own volume,
+ * or every partition's together. `known` is false where no volume mounts or
+ * its bitmap does not cover it. */
+typedef struct {
+    uint64_t blocks; /* the bitmap covers */
+    uint64_t used;   /* of those, marked in use */
+    bool     known;
+} AdeUsage;
+AdeUsage ade_volume_usage(const AdeImage *image, uint32_t partition);
+
+/* A volume's health findings by severity, for a badge: partition
+ * `partition`'s, or with ADE_WHOLE_IMAGE the image's own volume's, or every
+ * partition's together. Examines the volume, so it costs what a health check
+ * does. `known` is false when nothing could be examined. */
+typedef struct {
+    uint32_t errors;   /* would lose or corrupt data */
+    uint32_t warnings; /* odd, or a sign of past trouble */
+    uint32_t notes;    /* no problem */
+    bool     known;
+} AdeSeverityCounts;
+AdeSeverityCounts ade_severity_counts(const AdeImage *image, uint32_t partition);
+
+/* What the link at `block` leads to, UTF-8: a hard link's target as a path
+ * from the volume's root, a soft link's path as stored. NULL for anything
+ * else. Free with ade_string_free. */
+char     *ade_link_target(const AdeImage *image, uint32_t partition, uint32_t block);
+/* How many blocks the entry at `block` uses: a file its header, extension and
+ * data blocks; anything else its header alone. 0 when it cannot be read. */
+uint32_t  ade_entry_blocks(const AdeImage *image, uint32_t partition, uint32_t block);
 
 /* A device's partition table, or NULL if it has no Rigid Disk Block — which is
  * most images, and not a fault. Free with ade_partitions_free.

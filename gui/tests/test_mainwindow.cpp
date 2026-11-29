@@ -39,10 +39,14 @@
 #include <cmath>
 #include <QLabel>
 #include <QFontDatabase>
+#include <QHeaderView>
+#include <QSettings>
+#include <QStandardPaths>
 #include <QPushButton>
 #include <QCheckBox>
 #include <QSpinBox>
 #include <QTableWidget>
+#include <QElapsedTimer>
 #include <QTimer>
 #include <QDialog>
 #include <array>
@@ -186,12 +190,15 @@ private slots:
     void aFileSelectedFirstStillHasItsDisksMap();
     void theMapShowsDamageAndCountsBesideIt();
     void aPartitionedDisksMapShowsItsPartitions();
+    void timingOpenAndExpand();
     void aPartitionIsShownAndMappedOnItsOwn();
     void aPartitionsLostFilesAreItsOwnAndGoBack();
     void thePartitionTableShowsTheDiskWholeAndEditsIt();
     void entriesMoveAndAPartitionIsWipedInsideIt();
     void aPartitionADECannotReadIsFormattedFromTheWindow();
     void theTreeSaysMoreAtAGlance();
+    void theTreeSortsChoosesColumnsAndMarksLinks();
+    void theTreeBadgesHealthAndBarsSpace();
     void eachRowSaysWhatItIs();
     void newDiskIsOfferedAndItsTypesComeFromTheEngine();
     void newDiskMakesAPartitionedHardDisk();
@@ -225,6 +232,9 @@ private:
 // not against a hand-rolled one. Generating it here instead would mean
 // shelling out to cargo mid-test, which contends on the build lock.
 void TestMainWindow::initTestCase() {
+    // Remembered choices — the tree's columns — go to a test location, never
+    // the person's own settings.
+    QStandardPaths::setTestModeEnabled(true);
     QVERIFY(m_dir.isValid());
     m_image = QStringLiteral(ADE_TEST_IMAGE);
     QVERIFY2(QFile::exists(m_image), qPrintable(m_image));
@@ -4351,4 +4361,162 @@ void TestMainWindow::theTreeSaysMoreAtAGlance() {
         tree->setPalette(light);
         tree->grab().save(shots + QStringLiteral("/tree-light.png"));
     }
+}
+
+void TestMainWindow::theTreeSortsChoosesColumnsAndMarksLinks() {
+    // F-039, Phase 7 stage 2: a header click sorts — folders first, disks
+    // where they were — columns are chosen and remembered, and a link
+    // carries an arrow and says where it leads.
+    QSettings().clear();
+    QTemporaryDir dir;
+    for (const auto &[name, size] : {std::pair{"a", 10}, {"b", 3000}, {"c", 500}}) {
+        writeFile(dir.filePath(QString::fromLatin1(name)), QByteArray(size, 'x'));
+    }
+    QVERIFY(QDir().mkpath(dir.filePath(QStringLiteral("Zed"))));
+    QVERIFY(QDir().mkpath(dir.filePath(QStringLiteral("Alpha"))));
+    const QString first = blankDisk(dir, QStringLiteral("first.adf"));
+    const QString second = blankDisk(dir, QStringLiteral("second.adf"));
+    MainWindow window;
+    window.openImage(first);
+    window.openImage(second);
+    auto *tree = browser(window);
+    QStringList paths;
+    for (const char *n : {"a", "b", "c", "Zed", "Alpha"}) paths << dir.filePath(QString::fromLatin1(n));
+    QCOMPARE(window.addFiles(tree->topLevelItem(0), paths), 5);
+    const auto names = [tree] {
+        QStringList out;
+        QTreeWidgetItem *root = tree->topLevelItem(0);
+        for (int i = 0; i < root->childCount(); ++i) out << root->child(i)->text(tree::ColName);
+        return out;
+    };
+    QCOMPARE(names(), (QStringList{"Alpha", "Zed", "a", "b", "c"}));
+
+    auto *header = tree->header();
+    header->setSortIndicator(tree::ColSize, Qt::AscendingOrder);
+    QCOMPARE(names(), (QStringList{"Alpha", "Zed", "a", "c", "b"}));
+    header->setSortIndicator(tree::ColSize, Qt::DescendingOrder);
+    QCOMPARE(names(), (QStringList{"Zed", "Alpha", "b", "c", "a"}));
+    QCOMPARE(tree->topLevelItem(0)->text(0).left(9), QStringLiteral("first.adf"));
+    header->setSortIndicator(tree::ColName, Qt::DescendingOrder);
+    QCOMPARE(names(), (QStringList{"Zed", "Alpha", "c", "b", "a"}));
+    QCOMPARE(tree->topLevelItem(1)->text(0).left(10), QStringLiteral("second.adf"));
+    header->setSortIndicator(tree::ColName, Qt::AscendingOrder);
+    QVERIFY(childNamed(tree->topLevelItem(0), QStringLiteral("a"))->data(tree::ColDate, tree::RoleDate).isValid());
+
+    // Kind and Blocks start hidden; shown, Blocks counts a file's blocks —
+    // 3,000 bytes of FFS is six and a header — and the choice is kept.
+    QVERIFY(tree->isColumnHidden(tree::ColKind) && tree->isColumnHidden(tree::ColBlocks));
+    window.setColumnShown(tree::ColBlocks, true);
+    window.setColumnShown(tree::ColKind, true);
+    QTreeWidgetItem *b = childNamed(tree->topLevelItem(0), QStringLiteral("b"));
+    QCOMPARE(b->text(tree::ColBlocks), QStringLiteral("7"));
+    QVERIFY(!b->text(tree::ColKind).isEmpty());
+    QCOMPARE(childNamed(tree->topLevelItem(0), QStringLiteral("Zed"))->text(tree::ColKind),
+             QStringLiteral("folder"));
+    {
+        MainWindow again;
+        QVERIFY(!browser(again)->isColumnHidden(tree::ColBlocks));
+    }
+    window.setColumnShown(tree::ColBlocks, false);
+    window.setColumnShown(tree::ColKind, false);
+    {
+        MainWindow again;
+        QVERIFY(browser(again)->isColumnHidden(tree::ColBlocks));
+    }
+
+    // A hard link: an arrow on its icon, and its target in the tooltip.
+    QVERIFY(window.makeLinkTo(childNamed(tree->topLevelItem(0), QStringLiteral("b")),
+                              QStringLiteral("to-b")));
+    QTreeWidgetItem *link = childNamed(tree->topLevelItem(0), QStringLiteral("to-b"));
+    QVERIFY(link);
+    QVERIFY2(link->toolTip(tree::ColName).contains(QStringLiteral("hard link to b")),
+             qPrintable(link->toolTip(tree::ColName)));
+    const QImage plain = childNamed(tree->topLevelItem(0), QStringLiteral("b"))
+                             ->icon(tree::ColName).pixmap(16).toImage();
+    QVERIFY2(link->icon(tree::ColName).pixmap(16).toImage() != plain, "the arrow is drawn");
+    QSettings().clear();
+}
+
+void TestMainWindow::theTreeBadgesHealthAndBarsSpace() {
+    // A disk whose only damage is in DH1: DH1 carries the badge, DH0 none;
+    // the disk counts it (BUG-037); and each row has a space bar.
+    QTemporaryDir dir;
+    const QString path = dir.filePath(QStringLiteral("hurt.hdf"));
+    const AdePartitionSpec specs[2] = {{"DH0", 4, nullptr, nullptr}, {"DH1", 4, nullptr, nullptr}};
+    QCOMPARE(ade_create_partitioned(path.toLocal8Bit().constData(), 16, specs, 2, nullptr, nullptr),
+             ADE_OK);
+    const QString note = dir.filePath(QStringLiteral("note"));
+    writeFile(note, QByteArray(9000, 'n'));
+    quint32 header = 0;
+    {
+        MainWindow window;
+        window.openImage(path);
+        auto *tree = browser(window);
+        QCOMPARE(window.addFiles(tree->topLevelItem(0)->child(1), {note}), 1);
+        header = childNamed(tree->topLevelItem(0)->child(1), QStringLiteral("note"))
+                     ->data(0, tree::RoleBlock)
+                     .toUInt();
+        QVERIFY(window.saveImageAs(tree->topLevelItem(0), dir.filePath(QStringLiteral("filled.hdf"))));
+    }
+    {
+        // DH1 starts at cylinder 258 of 32 blocks: its header's checksum broken.
+        QFile file(dir.filePath(QStringLiteral("filled.hdf")));
+        QVERIFY(file.open(QIODevice::ReadWrite));
+        const qint64 at = (qint64(258) * 32 + header) * 512 + 20;
+        file.seek(at);
+        char c = 0;
+        file.getChar(&c);
+        file.seek(at);
+        file.putChar(char(c ^ 0x5A));
+    }
+    MainWindow window;
+    window.openImage(dir.filePath(QStringLiteral("filled.hdf")));
+    auto *tree = browser(window);
+    QTreeWidgetItem *disk = tree->topLevelItem(0);
+    QTreeWidgetItem *dh0 = disk->child(0);
+    QTreeWidgetItem *dh1 = disk->child(1);
+    QVERIFY2(dh1->toolTip(0).contains(QStringLiteral("warning")), qPrintable(dh1->toolTip(0)));
+    QVERIFY2(!dh0->toolTip(0).contains(QStringLiteral("Health")), qPrintable(dh0->toolTip(0)));
+    QVERIFY2(disk->toolTip(0).contains(QStringLiteral("Health: 1 warning")), qPrintable(disk->toolTip(0)));
+    QVERIFY2(disk->text(0).contains(QStringLiteral("1 finding")), qPrintable(disk->text(0)));
+    QVERIFY2(dh0->icon(0).pixmap(16).toImage() != dh1->icon(0).pixmap(16).toImage(),
+             "DH1 carries the badge");
+
+    // Space: each partition's, and the disk's both together.
+    const QVariantList u0 = dh0->data(0, treerow::RoleUsage).toList();
+    const QVariantList u1 = dh1->data(0, treerow::RoleUsage).toList();
+    const QVariantList all = disk->data(0, treerow::RoleUsage).toList();
+    QCOMPARE(u0.size(), 2);
+    QCOMPARE(u1.size(), 2);
+    QCOMPARE(u1.at(1).toULongLong(), 4ull * 2048 - 2);
+    QVERIFY(u1.at(0).toULongLong() > u0.at(0).toULongLong());
+    QCOMPARE(all.at(1).toULongLong(), u0.at(1).toULongLong() + u1.at(1).toULongLong());
+    QVERIFY2(dh1->toolTip(0).contains(QStringLiteral("% full")), qPrintable(dh1->toolTip(0)));
+}
+
+void TestMainWindow::timingOpenAndExpand() {
+    const QString list = qEnvironmentVariable("ADE_GUI_TIMING");
+    if (list.isEmpty()) QSKIP("ADE_GUI_TIMING names images to time");
+    MainWindow window;
+    window.resize(1200, 800);
+    window.show();
+    QElapsedTimer clock;
+    clock.start();
+    const QStringList paths = list.split(QLatin1Char(','));
+    for (const QString &path : paths) window.openImage(path);
+    const qint64 opened = clock.elapsed();
+    auto *tree = browser(window);
+    QList<QTreeWidgetItem *> pending;
+    for (int i = 0; i < tree->topLevelItemCount(); ++i) pending << tree->topLevelItem(i);
+    int rows = 0;
+    while (!pending.isEmpty() && rows < 5000) {
+        QTreeWidgetItem *item = pending.takeFirst();
+        tree->expandItem(item);
+        for (int c = 0; c < item->childCount(); ++c) {
+            ++rows;
+            if (item->child(c)->data(0, tree::RoleIsDir).toBool()) pending << item->child(c);
+        }
+    }
+    qWarning("TIMING %d images: opened in %lld ms; %d rows expanded in %lld ms", int(paths.size()),
+             opened, rows, clock.elapsed() - opened);
 }

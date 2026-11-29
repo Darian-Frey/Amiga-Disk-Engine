@@ -24,6 +24,12 @@ namespace treerow {
 constexpr int RoleNameLength = Qt::UserRole + 20;
 /// On a disk row: it has edits no save has captured, marked before its name.
 constexpr int RoleModified = Qt::UserRole + 21;
+/// On a disk or partition row: `[used, blocks]` of its bitmap, drawn as a
+/// thin bar at the row's end.
+constexpr int RoleUsage = Qt::UserRole + 22;
+/// The width a row's space bar takes, and the gap before it.
+constexpr int UsageBarWidth = 44;
+constexpr int UsageBarGap = 8;
 /// The column whose `hsparwed` flags are drawn with the unset ones dimmed.
 constexpr int ProtectionColumn = 3;
 }  // namespace treerow

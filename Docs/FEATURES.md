@@ -567,7 +567,7 @@ The parser reads `RDSK`, the `PART` chain and a minimal `FSHD`/`LSEG`, and every
 - `.info` files show their own Workbench icon; links show an arrow and their target; file comments are shown.
 - Deleted files can be shown in their folders and put back from there; a name search highlights its matches in the tree.
 - Opening and expanding cost no more than IMP-008's measured budget.
-**Status:** In progress — asked for 2026-11-29; see ROADMAP §Phase 7. **Stage 1 delivered 2026-11-29**: drive icons, readable sizes, a quieter disk row, fixed-width dates and protection, an unsaved mark, and an empty-tree hint.
+**Status:** In progress — asked for 2026-11-29; see ROADMAP §Phase 7. **Stage 1 delivered 2026-11-29**: drive icons, readable sizes, a quieter disk row, fixed-width dates and protection, an unsaved mark, and an empty-tree hint. **Stage 2 delivered the same day**: health badges, sorting by any column, space bars, a choice of columns remembered, and link arrows with their targets.
 **Notes:** Presentation only: nothing here changes what ADE reads or writes. Fifteen suggestions, numbered in the roadmap. Needs two additions to the ABI — an entry's comment, and deleted entries placed by parent folder — both additive.
 
 ## Candidate features (uncommitted)

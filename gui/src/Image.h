@@ -465,6 +465,28 @@ public:
     QString volumeName() const { return latin1(ade_image_volume_name(m_raw)); }
     quint32 rootBlock() const { return ade_image_root_block(m_raw); }
     size_t findingCount() const { return ade_image_finding_count(m_raw); }
+
+    /// How full a volume is, from its bitmap (F-039): `partition`'s, or the
+    /// image's own or every partition's with ADE_WHOLE_IMAGE.
+    AdeUsage usage(quint32 partition = ADE_WHOLE_IMAGE) const {
+        return ade_volume_usage(m_raw, partition);
+    }
+    /// A volume's findings by severity, for a badge (F-039).
+    AdeSeverityCounts severityCounts(quint32 partition = ADE_WHOLE_IMAGE) const {
+        return ade_severity_counts(m_raw, partition);
+    }
+    /// Where a link leads, or empty for anything that is not one.
+    QString linkTarget(quint32 partition, quint32 block) const {
+        char *raw = ade_link_target(m_raw, partition, block);
+        if (!raw) return {};
+        const QString out = QString::fromUtf8(raw);
+        ade_string_free(raw);
+        return out;
+    }
+    /// The blocks an entry uses; 0 when it cannot be read.
+    quint32 entryBlocks(quint32 partition, quint32 block) const {
+        return ade_entry_blocks(m_raw, partition, block);
+    }
     // What the dataset called it, decided when it was opened. Empty when no
     // dataset was loaded, or when this disk is not in it.
     QString identified() const { return latin1(ade_image_identified(m_raw)); }

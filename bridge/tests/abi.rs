@@ -3641,3 +3641,107 @@ fn a_partition_is_mapped_alone_through_the_abi() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_tree_row_asks_how_full_how_healthy_and_where_a_link_leads() {
+    // F-039: usage from the bitmap, findings by severity — a disk's are every
+    // partition's (BUG-037) — a link's target, and an entry's blocks.
+    let dir = std::env::temp_dir().join(format!("ade-abi-tree-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let made = CString::new(dir.join("made.hdf").to_str().unwrap()).unwrap();
+    let [dh0, dh1] = ["DH0", "DH1"].map(|n| CString::new(n).unwrap());
+    let specs = [&dh0, &dh1].map(|name| ade::AdePartitionSpec {
+        name: name.as_ptr(),
+        megabytes: 4,
+        type_name: std::ptr::null(),
+        volume_name: std::ptr::null(),
+    });
+    // SAFETY: valid strings and specs; handles and strings freed once.
+    unsafe {
+        assert_eq!(
+            ade::ade_create_partitioned(
+                made.as_ptr(),
+                16,
+                specs.as_ptr(),
+                2,
+                std::ptr::null(),
+                std::ptr::null_mut()
+            ),
+            AdeResult::Ok
+        );
+        let image = ade::ade_image_open(made.as_ptr(), std::ptr::null(), std::ptr::null_mut());
+        assert!(!image.is_null());
+        let root = {
+            let table = ade::ade_partitions_open(image);
+            let mut entry: ade::AdePartition = std::mem::zeroed();
+            assert_eq!(
+                ade::ade_partitions_entry(table, 1, &raw mut entry),
+                AdeResult::Ok
+            );
+            ade::ade_partitions_free(table);
+            entry.root_block
+        };
+        let name: &'static [u8] = b"file";
+        let data = vec![5u8; 3000];
+        let mut block = 0u32;
+        assert_eq!(
+            ade::ade_edit_add_file(
+                image,
+                1,
+                root,
+                bytes_of(name),
+                ade::AdeBytes {
+                    data: data.as_ptr(),
+                    len: data.len(),
+                },
+                &raw mut block,
+                std::ptr::null_mut()
+            ),
+            AdeResult::Ok
+        );
+        let one = ade::ade_volume_usage(image, 1);
+        let zero = ade::ade_volume_usage(image, 0);
+        let all = ade::ade_volume_usage(image, ade::ADE_WHOLE_IMAGE);
+        assert!(one.known && zero.known && all.known);
+        assert_eq!(one.blocks, 4 * 2048 - 2);
+        assert!(one.used > zero.used, "DH1 holds the file");
+        assert_eq!(
+            (all.blocks, all.used),
+            (one.blocks + zero.blocks, one.used + zero.used)
+        );
+        assert!(!ade::ade_volume_usage(image, 7).known);
+
+        let counts = ade::ade_severity_counts(image, 1);
+        assert!(counts.known);
+        assert_eq!((counts.errors, counts.warnings), (0, 0));
+        assert!(!ade::ade_severity_counts(image, 7).known);
+
+        // FFS: 3000 bytes is 6 data blocks and the header.
+        assert_eq!(ade::ade_entry_blocks(image, 1, block), 7);
+        assert_eq!(ade::ade_entry_blocks(image, 7, block), 0);
+        assert!(
+            ade::ade_link_target(image, 1, block).is_null(),
+            "not a link"
+        );
+        let mut link = 0u32;
+        assert_eq!(
+            ade::ade_edit_link(
+                image,
+                1,
+                block,
+                root,
+                bytes_of(b"to-file"),
+                &raw mut link,
+                std::ptr::null_mut()
+            ),
+            AdeResult::Ok
+        );
+        let target = ade::ade_link_target(image, 1, link);
+        assert!(!target.is_null());
+        assert_eq!(CStr::from_ptr(target).to_str().unwrap(), "file");
+        ade::ade_string_free(target);
+        ade::ade_image_free(image);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

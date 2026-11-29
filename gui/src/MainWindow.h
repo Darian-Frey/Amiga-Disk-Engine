@@ -30,7 +30,7 @@ class QTimer;
 /// is a copy that can drift.
 namespace tree {
 /// Columns in the tree.
-enum Column { ColName = 0, ColSize, ColDate, ColProtection };
+enum Column { ColName = 0, ColSize, ColDate, ColProtection, ColKind, ColBlocks, ColumnCount };
 
 // Which block an item stands for, and whether it is a directory.
 constexpr int RoleBlock = Qt::UserRole + 1;
@@ -51,6 +51,11 @@ constexpr int RoleOffset = Qt::UserRole + 6;
 /// A file's size in bytes, as a number, whatever its cell says: the cell
 /// reads "2.9 KB", and sorting by it must not sort the words (F-039).
 constexpr int RoleSize = Qt::UserRole + 7;
+/// A datestamp as one number, ticks since 1978, for sorting by date.
+constexpr int RoleDate = Qt::UserRole + 8;
+/// Where a disk, partition or note row stands among its siblings: kept
+/// whatever column the tree is sorted by.
+constexpr int RoleOrder = Qt::UserRole + 9;
 }  // namespace tree
 
 class MapView;
@@ -109,6 +114,9 @@ public:
     /// row per partition and per run of unused space. Empty for a disk with
     /// no partition table.
     QVector<TableRow> partitionTable(const QTreeWidgetItem *item) const;
+    /// Show or hide one of the tree's columns, remembering the choice
+    /// (F-039) — what the header's menu does.
+    void setColumnShown(int column, bool shown);
 
     // --- Writing into a disk (D-018) --------------------------------------
     //
@@ -352,6 +360,10 @@ private:
     void mapDiskOf(QTreeWidgetItem *item);
     /// The disk row's name, icon, details and unsaved mark (F-039).
     void decorateDisk(QTreeWidgetItem *root, const Open &open) const;
+    /// The header's menu of columns to show.
+    void showColumnMenu(const QPoint &where);
+    /// Fill the Blocks column for every entry read so far.
+    void fillBlocks();
     /// Draw the map of `open`'s disk, or of its partition `partition`.
     void buildMap(const Open &open, quint32 partition = ADE_WHOLE_IMAGE);
     /// Where a partition is on its disk, in bytes, and its block size: the
@@ -454,6 +466,9 @@ private:
     quint32 m_mapBlockSize = 512;
     /// The fixed-width face the tree's dates and protection are drawn in.
     QFont m_fixed;
+    /// The column and direction the tree is sorted by (F-039).
+    int m_sortColumn = 0;
+    Qt::SortOrder m_sortOrder = Qt::AscendingOrder;
     /// The row currently marked as "this is what you are looking at".
     QTreeWidgetItem *m_marked = nullptr;
     QPlainTextEdit *m_text = nullptr;

@@ -454,6 +454,70 @@ pub fn image_damage(image: &crate::Image) -> Vec<(u32, Damage)> {
     all
 }
 
+/// How many findings of each severity a volume's health report has.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SeverityCounts {
+    /// Findings that would lose or corrupt data.
+    pub errors: usize,
+    /// Findings that are odd, or signs of past trouble.
+    pub warnings: usize,
+    /// Findings worth recording that are no problem.
+    pub notes: usize,
+}
+
+impl SeverityCounts {
+    /// The counts of one report.
+    #[must_use]
+    pub fn of(report: &Health) -> Self {
+        let mut counts = Self::default();
+        counts.add(report);
+        counts
+    }
+
+    fn add(&mut self, report: &Health) {
+        for f in &report.findings {
+            match f.severity {
+                Severity::Error => self.errors = self.errors.saturating_add(1),
+                Severity::Warning => self.warnings = self.warnings.saturating_add(1),
+                Severity::Info => self.notes = self.notes.saturating_add(1),
+            }
+        }
+    }
+}
+
+/// The findings of a volume's health report, by severity: one partition's
+/// when `partition` names one (drive name or index), and with `None` the
+/// image's own volume or — on a partitioned disk — every partition's added
+/// together, where examining the disk alone would examine its first
+/// partition only (BUG-037). `None` when nothing could be examined.
+#[must_use]
+pub fn severity_counts(image: &crate::Image, partition: Option<&str>) -> Option<SeverityCounts> {
+    let bytes = Flat(image.source());
+    let inspection = crate::inspect::inspect_in_place(&bytes);
+    let mut counts = SeverityCounts::default();
+    let mut examined = false;
+    let names: Vec<Option<String>> = match partition {
+        Some(wanted) => vec![Some(wanted.to_owned())],
+        None if inspection.partitions.is_empty() => vec![None],
+        None => (0..inspection.partitions.len())
+            .map(|i| Some(i.to_string()))
+            .collect(),
+    };
+    for name in names {
+        let report = examine_body(
+            inspection.clone(),
+            &bytes,
+            name.as_deref(),
+            &mut HashSet::new(),
+        );
+        if report.examined.is_some() {
+            examined = true;
+            counts.add(&report);
+        }
+    }
+    examined.then_some(counts)
+}
+
 /// What [`partition_damage`] finds: each damaged block with its damage, and
 /// the blocks the bitmap covers and marks used when there is a bitmap.
 pub type PartitionDamage = (Vec<(u32, Damage)>, Option<(u64, u64)>);

@@ -27,6 +27,7 @@ pub mod reshape;
 pub mod scan;
 pub mod specs;
 mod store;
+pub mod tree;
 pub mod unpack;
 
 pub use assemble::{Assembly, assemble};
@@ -35,7 +36,8 @@ pub use consolidate::{Consolidation, Diff, consolidate, diff};
 pub use convert::{Conversion, conversion};
 pub use health::{
     BitmapHealth, Damage, DirCacheHealth, DiskKind, Examined, Finding, Health, Severity,
-    damaged_blocks, examine, examine_partition, image_block_counts, image_damage, partition_damage,
+    SeverityCounts, damaged_blocks, examine, examine_partition, image_block_counts, image_damage,
+    partition_damage, severity_counts,
 };
 pub use input::Input;
 pub(crate) use inspect::find_partition;

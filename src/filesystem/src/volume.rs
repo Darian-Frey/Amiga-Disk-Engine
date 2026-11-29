@@ -264,6 +264,28 @@ impl<'a> Volume<'a> {
         Ok(buf)
     }
 
+    /// The path a soft link names, as stored: Latin-1, up to its first NUL,
+    /// read from where its header keeps it — offset 24, where a directory
+    /// keeps its hash table (ADF FAQ §5.4). `None` for any other entry, or a
+    /// name that is not terminated inside the block's room for it.
+    ///
+    /// # Errors
+    /// A read error on the link's block.
+    pub fn soft_link_target(&self, entry: &Entry) -> Result<Option<Vec<u8>>, FsError> {
+        if entry.kind != EntryKind::SoftLink {
+            return Ok(None);
+        }
+        let raw = self.read_block(entry.block)?;
+        // The name has the room the hash table would: up to the block's last
+        // 200 bytes, where every header keeps the same fields.
+        let room = raw.get(24..raw.len().saturating_sub(200)).unwrap_or(&[]);
+        Ok(room
+            .iter()
+            .position(|&b| b == 0)
+            .and_then(|end| room.get(..end))
+            .map(<[u8]>::to_vec))
+    }
+
     /// Read the entry that occupies a given block.
     ///
     /// Useful for walking *up* a tree: a directory does not appear in its own

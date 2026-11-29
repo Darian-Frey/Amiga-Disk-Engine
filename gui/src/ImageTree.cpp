@@ -6,6 +6,7 @@
 #include <QDropEvent>
 #include <QFile>
 #include <QApplication>
+#include <algorithm>
 #include <QMimeData>
 #include <QPainter>
 #include <QTemporaryDir>
@@ -54,7 +55,8 @@ void TreeRowDelegate::paint(QPainter *painter, const QStyleOptionViewItem &optio
     const QVariant split = index.data(treerow::RoleNameLength);
     const bool modified = index.data(treerow::RoleModified).toBool();
     const bool protection = index.column() == treerow::ProtectionColumn;
-    if (!split.isValid() && !modified && !protection) {
+    const QVariantList usage = index.data(treerow::RoleUsage).toList();
+    if (!split.isValid() && !modified && !protection && usage.size() != 2) {
         QStyledItemDelegate::paint(painter, option, index);
         return;
     }
@@ -81,6 +83,24 @@ void TreeRowDelegate::paint(QPainter *painter, const QStyleOptionViewItem &optio
     area.adjust(margin, 0, -margin, 0);
 
     painter->save();
+    // A space bar at the row's end: the used part filled, the rest outlined
+    // (F-039). The text stops short of it.
+    if (usage.size() == 2 && usage.at(1).toULongLong() > 0 &&
+        area.width() > treerow::UsageBarWidth * 3) {
+        const double used = double(usage.at(0).toULongLong()) /
+                            double(usage.at(1).toULongLong());
+        const QRect bar(area.right() - treerow::UsageBarWidth, area.center().y() - 3,
+                        treerow::UsageBarWidth, 7);
+        painter->setPen(dim);
+        painter->setBrush(Qt::NoBrush);
+        painter->drawRect(bar.adjusted(0, 0, -1, -1));
+        const int fill = static_cast<int>((bar.width() - 2) * std::clamp(used, 0.0, 1.0));
+        if (fill > 0) {
+            painter->fillRect(QRect(bar.left() + 1, bar.top() + 1, fill, bar.height() - 2),
+                              selected ? ink : opt.palette.color(group, QPalette::Highlight));
+        }
+        area.setRight(bar.left() - treerow::UsageBarGap);
+    }
     painter->setClipRect(area);
     int x = area.left();
     const auto draw = [&](const QString &piece, const QFont &font, const QColor &colour) {

@@ -471,6 +471,16 @@ int main(int argc, char **argv) {
             ade_specs_free(facts);
             check(device == NULL || ade_specs_open_partition(device, 7) == NULL,
                   "no partition 7");
+            /* What a tree row shows (F-039): how full, how healthy, links. */
+            AdeUsage usage = device ? ade_volume_usage(device, 1) : (AdeUsage){0};
+            check(usage.known && usage.blocks > 0 && usage.used > 0 && usage.used <= usage.blocks,
+                  "a partition's usage from its bitmap");
+            AdeSeverityCounts health = device ? ade_severity_counts(device, ADE_WHOLE_IMAGE)
+                                              : (AdeSeverityCounts){0};
+            check(health.known && health.errors == 0, "the disk's findings, every partition's");
+            check(device == NULL || (ade_entry_blocks(device, 7, 1) == 0 &&
+                                     ade_link_target(device, 7, 1) == NULL),
+                  "nothing in a partition that is not there");
             /* Its table edited (F-038): every call, as C sees them. */
             const uint8_t fast[] = "Fast";
             AdeBytes fast_name = { fast, sizeof fast - 1 };

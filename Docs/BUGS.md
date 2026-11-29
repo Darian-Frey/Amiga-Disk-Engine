@@ -12,6 +12,21 @@ Severity vocabulary: low | medium | high.
 
 ## Fixed
 
+### BUG-037 A partitioned disk's finding count in the window covers only its first partition
+**Severity:** low
+**Status:** fixed
+**Found:** 2026-11-29, planning Phase 7 Stage 2's health badges. **Fixed** the same day.
+**Where:** [bridge/src/lib.rs](../bridge/src/lib.rs) `ade_image_open` and `refresh`, which examine the image with no partition named; the window's disk row and status bar, which show the count.
+
+**What is wrong.** Examining a partitioned disk with no partition named examines the first partition whose volume mounts — `ade check two.hdf` reports *volume "Work" on partition DH0* and nothing of DH1. The handle keeps that report's finding count as the disk's, and the window shows it on the disk's row as *N findings*. Damage in any other partition is not counted, and a disk whose only damage is in DH1 shows none.
+
+**What it costs.** The one place the window summarises a disk's health understates it, on exactly the disks with most to summarise.
+
+**Correct behaviour.** A partitioned disk's count is every partition's, and each partition's row says its own.
+
+**The fix.** A partitioned disk's count is every partition's added together, at open and after each edit (`whole_findings` in the bridge, `health::severity_counts` in the engine), and each partition's row carries its own badge. Checked by `a_disks_findings_are_every_partitions_and_each_partitions_its_own`, with damage in DH1 alone, and by `theTreeBadgesHealthAndBarsSpace`.
+
+
 ### BUG-033 `ade create --help` makes a blank floppy called `--help`
 **Severity:** low
 **Status:** fixed

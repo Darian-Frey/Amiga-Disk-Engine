@@ -26,6 +26,67 @@ use crate::{rootblock::Rootblock, volume::FsError};
 /// Bitmap pointers stored directly in the rootblock.
 pub const ROOT_BITMAP_POINTERS: usize = 25;
 
+/// What [`Bitmap::usage`] counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Usage {
+    /// Blocks the bitmap covers: the volume's, less its reserved blocks.
+    pub covered: u64,
+    /// Of those, the ones it marks in use.
+    pub used: u64,
+}
+
+/// The bitmap's page pointers, in order, and its extension blocks.
+struct Pages {
+    pointers: Vec<u32>,
+    extensions: Vec<u32>,
+    /// An extension pointer outside the volume, which stopped the chain.
+    bad_extension: Option<u32>,
+}
+
+/// The rootblock's 25 direct page pointers and then the `bm_ext` chain's,
+/// carrying a visited set: an extension chain loops as readily as any other
+/// (AV-001), and bitmap extension blocks carry no checksum to catch it.
+fn pages(source: &dyn BlockSource, geometry: &Geometry, root: &Rootblock) -> Pages {
+    let bsize = geometry.block_size() as usize;
+    let mut pointers: Vec<u32> = root
+        .bitmap_pages
+        .iter()
+        .copied()
+        .filter(|&p| p != 0)
+        .collect();
+    let mut seen: HashSet<u32> = HashSet::new();
+    let mut next_ext = root.bitmap_extension;
+    let mut buf = vec![0u8; bsize];
+    let mut bad_extension: Option<u32> = None;
+    let mut extensions: Vec<u32> = Vec::new();
+    while next_ext != 0 && seen.insert(next_ext) {
+        if geometry.validate(BlockIndex(u64::from(next_ext))).is_err() {
+            bad_extension = Some(next_ext);
+            break;
+        }
+        if read_at(source, BlockIndex(u64::from(next_ext)), &mut buf).is_err() {
+            break;
+        }
+        extensions.push(next_ext);
+        let slots = bsize.saturating_div(4).saturating_sub(1);
+        for i in 0..slots {
+            if let Ok(p) = u32_at(&buf, i.saturating_mul(4))
+                && p != 0
+            {
+                pointers.push(p);
+            }
+        }
+        // Bitmap extension blocks carry no checksum, so a corrupt `next` is
+        // only caught by the visited set and the bounds check.
+        next_ext = u32_at(&buf, bsize.saturating_sub(4)).unwrap_or(0);
+    }
+    Pages {
+        pointers,
+        extensions,
+        bad_extension,
+    }
+}
+
 /// The allocation bitmap, as read from disk.
 #[derive(Debug, Clone)]
 pub struct Bitmap {
@@ -79,41 +140,12 @@ impl Bitmap {
         let covered = u32::try_from(total.saturating_sub(u64::from(reserved))).unwrap_or(u32::MAX);
         // Each bitmap block holds (BSIZE/4 - 1) longs of 32 bits.
         let bits_per_block = bsize.saturating_div(4).saturating_sub(1).saturating_mul(32);
-
-        let mut pointers = Vec::new();
-        let mut seen: HashSet<u32> = HashSet::new();
-        for &p in &root.bitmap_pages {
-            if p != 0 {
-                pointers.push(p);
-            }
-        }
-
-        // The extension chain, for volumes needing more than 25 bitmap blocks.
-        let mut next_ext = root.bitmap_extension;
         let mut buf = vec![0u8; bsize];
-        let mut bad_ext: Option<u32> = None;
-        let mut extensions: Vec<u32> = Vec::new();
-        while next_ext != 0 && seen.insert(next_ext) {
-            if geometry.validate(BlockIndex(u64::from(next_ext))).is_err() {
-                bad_ext = Some(next_ext);
-                break;
-            }
-            if read_at(source, BlockIndex(u64::from(next_ext)), &mut buf).is_err() {
-                break;
-            }
-            extensions.push(next_ext);
-            let slots = bsize.saturating_div(4).saturating_sub(1);
-            for i in 0..slots {
-                if let Ok(p) = u32_at(&buf, i.saturating_mul(4))
-                    && p != 0
-                {
-                    pointers.push(p);
-                }
-            }
-            // Bitmap extension blocks carry no checksum, so a corrupt `next`
-            // is only caught by the visited set and the bounds check.
-            next_ext = u32_at(&buf, bsize.saturating_sub(4)).unwrap_or(0);
-        }
+        let Pages {
+            pointers,
+            extensions,
+            bad_extension: bad_ext,
+        } = pages(source, geometry, root);
 
         let mut out_of_range: Vec<u32> = pointers
             .iter()
@@ -168,6 +200,52 @@ impl Bitmap {
             out_of_range,
             flagged_valid: root.bitmap_flag_valid(),
             incomplete: bit_base < u64::from(covered),
+        })
+    }
+
+    /// How many blocks the bitmap covers and how many of them it marks used,
+    /// counted from its pages without collecting them — what a file tree
+    /// shows as a bar on every disk it lists, where [`Self::read`] holds a set
+    /// of every block in use (F-039). `None` where the map does not cover the
+    /// volume, so the count would be of part of it.
+    #[must_use]
+    pub fn usage(source: &dyn BlockSource, geometry: &Geometry, root: &Rootblock) -> Option<Usage> {
+        let bsize = geometry.block_size() as usize;
+        let reserved = u64::from(geometry.reserved());
+        let total = geometry.total_blocks();
+        let covered = total.saturating_sub(reserved);
+        let words = bsize.saturating_div(4).saturating_sub(1);
+        let bits_per_block = (words as u64).saturating_mul(32);
+        let mut buf = vec![0u8; bsize];
+        let mut bit_base: u64 = 0;
+        let mut free: u64 = 0;
+        for bm in pages(source, geometry, root).pointers {
+            if read_at(source, BlockIndex(u64::from(bm)), &mut buf).is_err() {
+                return None;
+            }
+            for word in 0..words {
+                let Ok(bits) = u32_at(&buf, 4usize.saturating_add(word.saturating_mul(4))) else {
+                    continue;
+                };
+                let first = bit_base.saturating_add((word as u64).saturating_mul(32));
+                if first >= covered {
+                    break;
+                }
+                // Set means free; a word running past the volume's end counts
+                // only its bits inside it.
+                let inside = covered.saturating_sub(first).min(32);
+                let mask = if inside >= 32 {
+                    u32::MAX
+                } else {
+                    (1u32 << inside).saturating_sub(1)
+                };
+                free = free.saturating_add(u64::from((bits & mask).count_ones()));
+            }
+            bit_base = bit_base.saturating_add(bits_per_block);
+        }
+        (bit_base >= covered).then(|| Usage {
+            covered,
+            used: covered.saturating_sub(free),
         })
     }
 
