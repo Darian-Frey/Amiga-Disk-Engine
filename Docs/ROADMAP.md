@@ -223,6 +223,8 @@ Neither run is the F-001 bar, which requires a fuzz corpus rather than well-form
 
 **Acceptance:** A hard disk image — unpartitioned or RDB, a few megabytes or a few gigabytes — can be created, partitioned, filled, edited, repaired, carved and undeleted from the CLI, the ABI and the window exactly as a floppy can; AmigaDOS in FS-UAE mounts every partition ADE writes and finds nothing wrong with it; and HDToolBox's own disks open and edit cleanly in ADE.
 
+  *HDToolBox checked 2026-11-29:* a 64 MB disk partitioned by Workbench 3.1's HDToolBox in FS-UAE — 520 cylinders of 4 heads and 63 sectors, 252 blocks each where ADE's own have 32, partitions UDH0 and UDH1 — reads with no table fault; AmigaDOS formats both and writes into them, and ADE reads it; ADE, reading the disk in place, writes into both partitions, deletes UDH1, grows UDH0 into its space to 40 MB (cylinders 2–327) and adds a partition of its own in the rest (328–519); and AmigaDOS mounts the result, reads ADE's files and its own after the grow, and writes, which ADE reads (`a_disk_hdtoolbox_partitioned_opens_and_edits_in_ade`, with `ADE_HDTOOLBOX` naming the disk — BUILD.md says how it is made).
+
 ## Atari Disk Engine feature map
 
 *Surveyed 2026-08-30 against `/home/azathoth/Atari-Disk-Engine` at 23,220 lines. One-directional by request: this lists what the **Atari** engine does that ADE does not. It is not a plan — nothing here is scheduled, and several entries are recorded precisely so they are not raised again.*

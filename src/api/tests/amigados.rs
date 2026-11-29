@@ -1867,3 +1867,167 @@ fn amigados_and_ade_read_and_write_each_others_larger_blocks() {
     }
     assert!(info.contains("Sized"), "{info}");
 }
+
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "two runs and what ADE does between them, which each depend on the last"
+)]
+fn a_disk_hdtoolbox_partitioned_opens_and_edits_in_ade() {
+    // F-038's acceptance: HDToolBox's own disks open and edit cleanly in
+    // ADE. A disk HDToolBox partitioned cannot be made by script — it is
+    // GUI-only, with no ARexx port in 3.1 — so one made by hand is named by
+    // ADE_HDTOOLBOX, and the test skips without it. Made in FS-UAE as an
+    // A1200 IDE drive: 64 MB, Read Configuration (520 cylinders of 4 heads
+    // and 63 sectors, 252 blocks each, where ADE's own have 32), its two
+    // proposed partitions UDH0 and UDH1, saved and left unformatted.
+    use ade_core::create::PartitionSize;
+    let Some(setup) = setup() else { return };
+    let Some(made) = std::env::var_os("ADE_HDTOOLBOX").map(PathBuf::from) else {
+        eprintln!("skipping: ADE_HDTOOLBOX names no disk HDToolBox partitioned (D-023)");
+        return;
+    };
+    let dir = scratch("hdtoolbox");
+    fs::create_dir_all(&dir).unwrap();
+    let disk = dir.join("hdtoolbox.hdf");
+    fs::copy(&made, &disk).unwrap();
+
+    // ADE reads HDToolBox's table and finds nothing wrong with it.
+    let inspection = ade_core::inspect_bytes(fs::read(&disk).unwrap());
+    assert!(
+        inspection.partition_faults.is_empty(),
+        "{:?}",
+        inspection.partition_faults
+    );
+    let names: Vec<&str> = inspection
+        .partitions
+        .iter()
+        .map(|p| p.name.as_str())
+        .collect();
+    assert_eq!(names, ["UDH0", "UDH1"]);
+
+    // AmigaDOS formats both and writes into them; ADE reads what it wrote.
+    let theirs = pattern(300_000, 81);
+    let hardfile = [Hardfile {
+        path: &disk,
+        drives: &["UDH0", "UDH1"],
+    }];
+    run_with(
+        &setup,
+        "hdtoolbox-1",
+        (&[], &hardfile),
+        &[("theirs", &theirs)],
+        "SYS:System/Format DRIVE UDH0: NAME Work FFS INTL NOICONS QUICK <S:cr >NIL:\n\
+         SYS:System/Format DRIVE UDH1: NAME Data FFS INTL NOICONS QUICK <S:cr >NIL:\n\
+         C:MakeDir Work:Theirs\nC:Copy SYS:in/theirs Work:Theirs/theirs.bin\n\
+         C:Copy SYS:in/theirs Data:theirs.bin\n",
+        Duration::from_secs(150),
+    )
+    .unwrap();
+    let after = fs::read(&disk).unwrap();
+    for (name, path) in [("UDH0", "Theirs/theirs.bin"), ("UDH1", "theirs.bin")] {
+        assert!(
+            read_in_partition(&after, name, path) == Some(theirs.clone()),
+            "{name}"
+        );
+        assert!(
+            partition_faults(&after, name).is_empty(),
+            "{name}: {:?}",
+            partition_faults(&after, name)
+        );
+    }
+
+    // ADE edits it, read where it is: files into both, then the table on
+    // HDToolBox's cylinders — UDH1 deleted, UDH0 grown into its space, and a
+    // partition of ADE's own in the rest.
+    let ours = pattern(200_000, 82);
+    let mut s = Session::open(&disk).unwrap();
+    s.set_clock(Some(WHEN));
+    for name in ["UDH0", "UDH1"] {
+        s.select_partition(name).unwrap();
+        let folder = s.make_dir(s.root(), b"Ours").unwrap();
+        s.add_file(folder, b"ours.bin", &ours).unwrap();
+    }
+    s.delete_partition("UDH1").unwrap();
+    s.grow_partition("UDH0", PartitionSize::Megabytes(40))
+        .unwrap();
+    s.add_partition("DH2", PartitionSize::Rest, dostype(3), Some("Fresh"))
+        .unwrap();
+    s.select_partition("DH2").unwrap();
+    // Made where UDH1's files were, its free blocks hold them: an empty
+    // volume whose free blocks hold data is asked about before they are
+    // written over, as a game's would be (IMP-019) — the window asks; here,
+    // the answer.
+    s.allow_overwriting_free_data();
+    s.add_file(s.root(), b"ours.bin", &ours).unwrap();
+    let edited = dir.join("edited.hdf");
+    s.save_as(&edited).unwrap();
+    let bytes = fs::read(&edited).unwrap();
+    let inspection = ade_core::inspect_bytes(bytes.clone());
+    assert!(
+        inspection.partition_faults.is_empty(),
+        "{:?}",
+        inspection.partition_faults
+    );
+    let table: Vec<(&str, u32, u32)> = inspection
+        .partitions
+        .iter()
+        .map(|p| (p.name.as_str(), p.low_cylinder, p.high_cylinder))
+        .collect();
+    // 40 MB of 252-block cylinders is 326 of them, from cylinder 2.
+    assert_eq!(table, [("UDH0", 2, 327), ("DH2", 328, 519)]);
+    for name in ["UDH0", "DH2"] {
+        assert!(
+            partition_faults(&bytes, name).is_empty(),
+            "{name}: {:?}",
+            partition_faults(&bytes, name)
+        );
+    }
+
+    // AmigaDOS mounts what ADE left, reads ADE's files and its own, and
+    // writes; ADE reads that back.
+    let again = pattern(70_000, 83);
+    let hardfile = [Hardfile {
+        path: &edited,
+        drives: &["UDH0", "DH2"],
+    }];
+    let outcome = run_with(
+        &setup,
+        "hdtoolbox-2",
+        (&[], &hardfile),
+        &[("again", &again)],
+        "C:Copy Work:Ours/ours.bin SYS:out/work-ours\n\
+         C:Copy Work:Theirs/theirs.bin SYS:out/work-theirs\n\
+         C:Copy Fresh:ours.bin SYS:out/fresh-ours\n\
+         C:Copy SYS:in/again Work:again.bin\nC:Copy SYS:in/again Fresh:again.bin\n\
+         C:Info >SYS:out/info\n",
+        Duration::from_secs(150),
+    )
+    .unwrap();
+    let info = fs::read_to_string(outcome.out.join("info")).unwrap_or_default();
+    let got = |name: &str| fs::read(outcome.out.join(name)).ok();
+    assert!(
+        got("work-ours") == Some(ours.clone()),
+        "ADE's file in UDH0\n{info}"
+    );
+    assert!(
+        got("work-theirs") == Some(theirs.clone()),
+        "its own, after the grow\n{info}"
+    );
+    assert!(
+        got("fresh-ours") == Some(ours.clone()),
+        "ADE's partition\n{info}"
+    );
+    let last = fs::read(&edited).unwrap();
+    for name in ["UDH0", "DH2"] {
+        assert!(
+            read_in_partition(&last, name, "again.bin") == Some(again.clone()),
+            "{name}"
+        );
+        assert!(
+            partition_faults(&last, name).is_empty(),
+            "{name}: {:?}",
+            partition_faults(&last, name)
+        );
+    }
+}
