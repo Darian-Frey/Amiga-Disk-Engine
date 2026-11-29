@@ -3082,19 +3082,51 @@ QString MainWindow::wipeDisk(QTreeWidgetItem *item, bool freeBlocks) {
 void MainWindow::formatSelected() {
     Open *open = imageFor(m_selected);
     if (!open) return;
+    const quint32 partition = partitionOf(m_selected);
+    // A partition ADE cannot read is formatted all the same (IMP-032), and
+    // said so: whatever is there is not ADE's to show, and will not be
+    // found again by anything here.
+    QString unreadable;
+    bool tableNamesOurs = true;
+    {
+        const ade::Partitions table = open->image.partitions();
+        AdePartition p{};
+        AdePartitionPlace place{};
+        if (partition != ADE_WHOLE_IMAGE && table && table.at(partition, &p) && !p.mounts &&
+            table.place(partition, &place)) {
+            unreadable = QString::fromUtf8(reinterpret_cast<const char *>(place.filesystem.data),
+                                           qsizetype(place.filesystem.len));
+            tableNamesOurs = unreadable.startsWith(QStringLiteral("DOS\\"));
+        }
+    }
     QDialog dialog(this);
-    dialog.setWindowTitle(QStringLiteral("Format %1").arg(placeName(*open, partitionOf(m_selected))));
-    auto *said = new QLabel(QStringLiteral("Everything on it leaves its folders; Undo brings it "
-                                           "back until you save."),
-                            &dialog);
+    dialog.setWindowTitle(QStringLiteral("Format %1").arg(placeName(*open, partition)));
+    auto *said = new QLabel(
+        unreadable.isEmpty()
+            ? QStringLiteral("Everything on it leaves its folders; Undo brings it back until "
+                             "you save.")
+            : QStringLiteral("ADE cannot read what is in this partition — its table says %1. "
+                             "Formatting makes it an empty AmigaDOS volume; what is there now "
+                             "stays in blocks nothing here can read. Undo brings it back until "
+                             "you save.")
+                  .arg(unreadable),
+        &dialog);
+    said->setWordWrap(true);
+    said->setObjectName(QStringLiteral("formatSays"));
     auto *name = new QLineEdit(&dialog);
     name->setObjectName(QStringLiteral("formatName"));
-    name->setPlaceholderText(QStringLiteral("the name it has"));
+    name->setPlaceholderText(unreadable.isEmpty() ? QStringLiteral("the name it has")
+                                                  : QStringLiteral("the drive's name"));
     name->setMaxLength(30);
     // The filesystems come from the engine, as New disk's do.
     auto *type = new QComboBox(&dialog);
     type->setObjectName(QStringLiteral("formatType"));
-    type->addItem(QStringLiteral("The one it has"), QString());
+    // "The one it has" only where there is one ADE writes.
+    if (tableNamesOurs) {
+        type->addItem(unreadable.isEmpty() ? QStringLiteral("The one it has")
+                                           : QStringLiteral("The one its table names"),
+                      QString());
+    }
     for (size_t i = 0; i < ade_create_type_count(); ++i) {
         type->addItem(QString::fromUtf8(ade_create_type_label(i)),
                       QString::fromUtf8(ade_create_type_name(i)));
@@ -3902,7 +3934,6 @@ void MainWindow::updateEditActions() {
                      : open->image.hasVolume());
     if (m_newFolder) m_newFolder->setEnabled(plain);
     if (m_repair) m_repair->setEnabled(plain);
-    if (m_format) m_format->setEnabled(plain);
     if (m_wipeSlack) m_wipeSlack->setEnabled(plain);
     if (m_wipeFree) m_wipeFree->setEnabled(plain);
     // The table: Add on any row of a hard disk; the rest on a partition.
@@ -3911,6 +3942,9 @@ void MainWindow::updateEditActions() {
     const bool onPartition = device && partitionOf(m_selected) != ADE_WHOLE_IMAGE;
     if (m_addPartition) m_addPartition->setEnabled(device);
     if (m_partitionTable) m_partitionTable->setEnabled(device);
+    // Format, too, on a partition ADE cannot read: it makes it one ADE can
+    // (IMP-032).
+    if (m_format) m_format->setEnabled(plain || onPartition);
     if (m_importPartition) m_importPartition->setEnabled(device);
     if (m_volumeToDisk) m_volumeToDisk->setEnabled(plain && !open->image.partitions());
     for (QAction *a : {m_renamePartition, m_bootPartition, m_growPartition, m_deletePartition,

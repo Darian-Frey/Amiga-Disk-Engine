@@ -514,6 +514,12 @@ impl Session {
         if self.has_volume() {
             return Ok(());
         }
+        if let Some(name) = self.partition() {
+            return Err(EditError::NotEditable(format!(
+                "partition {name} holds no volume ADE can mount; format it, or select one that \
+                 does"
+            )));
+        }
         Err(EditError::NotEditable(
             "no partition on this disk holds a volume ADE can mount; add one, or select one \
              that does"
@@ -653,12 +659,11 @@ impl Session {
                 self.areas.len()
             )));
         };
-        let wanted = index.to_string();
+        // One that holds no volume ADE can mount is selected all the same,
+        // so it can be formatted (IMP-032); every other edit there is
+        // refused, naming it (`require_volume`).
         if !target.mounts {
-            return Err(EditError::NotEditable(format!(
-                "partition {} holds no volume ADE can mount",
-                target.name.as_deref().unwrap_or(&wanted)
-            )));
+            return Ok(AreaState::empty());
         }
         if let Some(state) = target.saved.clone() {
             return Ok(state);
@@ -1090,6 +1095,9 @@ impl Session {
         name: Option<&[u8]>,
         filesystem: Option<ade_filesystem::dostype::Dostype>,
     ) -> Result<(), EditError> {
+        if self.is_partitioned() && !self.has_volume() && self.partition().is_some() {
+            return self.format_unreadable(name, filesystem);
+        }
         self.require_volume()?;
         let (dostype, name) = {
             let view = self.view();
@@ -1108,6 +1116,37 @@ impl Session {
             return self.reformat_partition(&writes, dostype);
         }
         self.commit(&writes, &[])
+    }
+
+    /// Format the selected partition when it holds no volume ADE can mount
+    /// — never formatted, or another filesystem's (IMP-032). Nothing is read
+    /// from it: the filesystem is `filesystem`, or the one its table entry
+    /// names when ADE writes that one; the volume is named `name`, or after
+    /// the drive. The table entry is given the dostype, so it and the
+    /// bootblock agree, and the edit is kept only if the table passes its
+    /// checks and the new volume examines clean — there is no volume before
+    /// it to compare with.
+    fn format_unreadable(
+        &mut self,
+        name: Option<&[u8]>,
+        filesystem: Option<ade_filesystem::dostype::Dostype>,
+    ) -> Result<(), EditError> {
+        let drive = self.partition().unwrap_or_default().to_owned();
+        let dostype = match filesystem {
+            Some(d) => d,
+            None => self
+                .table_dostype()
+                .filter(|d| d.mode() != ade_filesystem::dostype::Mode::LongNames)
+                .ok_or_else(|| {
+                    EditError::NotEditable(format!(
+                        "partition {drive} holds no volume ADE can read and its table names no \
+                         filesystem ADE writes; say which to format it with"
+                    ))
+                })?,
+        };
+        let name = name.map_or_else(|| drive.clone().into_bytes(), <[u8]>::to_vec);
+        let writes = quick_format_writes(self.geometry, dostype, &name, self.now())?;
+        self.reformat_partition(&writes, dostype)
     }
 
     /// Zero every file's slack — the bytes after its last one, in its last
@@ -1692,6 +1731,16 @@ pub fn amiga_name(host: &str) -> Result<Vec<u8>, char> {
 /// Counted rather than listed because a code is what stays the same across
 /// an edit — the message names blocks, and blocks move.
 impl AreaState {
+    /// Nothing known: a partition with no volume to examine.
+    fn empty() -> Self {
+        Self {
+            baseline: HashMap::new(),
+            unsound: None,
+            free_holding_data: 0,
+            free_data: FreeData::Unprotected,
+        }
+    }
+
     /// What `report` says, keeping a consent to overwrite free data given
     /// earlier while there is still free data to overwrite.
     fn of(report: &health::Health, earlier: Option<FreeData>) -> Self {

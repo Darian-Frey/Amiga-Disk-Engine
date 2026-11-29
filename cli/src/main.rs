@@ -1265,12 +1265,19 @@ fn format_in_place(
         }
     };
     edit_and_save(image, output, |session| {
+        let readable = session.has_volume();
         session.format_as(amiga.as_deref(), filesystem)?;
-        Ok(
+        Ok(if readable {
             "formatted: an empty volume; the old blocks are free and left as they were, so \
             `ade carve` can still find what was on it"
-                .to_owned(),
-        )
+                .to_owned()
+        } else {
+            // What was there was nothing ADE could read: carving will not
+            // find it either (IMP-032).
+            "formatted: an AmigaDOS volume where ADE could read none; what was there is in \
+            its free blocks, which ADE cannot read either"
+                .to_owned()
+        })
     })
 }
 

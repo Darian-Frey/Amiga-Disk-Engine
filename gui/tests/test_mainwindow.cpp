@@ -189,6 +189,7 @@ private slots:
     void aPartitionsLostFilesAreItsOwnAndGoBack();
     void thePartitionTableShowsTheDiskWholeAndEditsIt();
     void entriesMoveAndAPartitionIsWipedInsideIt();
+    void aPartitionADECannotReadIsFormattedFromTheWindow();
     void eachRowSaysWhatItIs();
     void newDiskIsOfferedAndItsTypesComeFromTheEngine();
     void newDiskMakesAPartitionedHardDisk();
@@ -4164,4 +4165,63 @@ void TestMainWindow::entriesMoveAndAPartitionIsWipedInsideIt() {
     QVERIFY2(!wiped.isEmpty(), qPrintable(errors.join(QStringLiteral(" | "))));
     QVERIFY2(asked.contains(QStringLiteral("move.hdf, DH1")), qPrintable(asked));
     QVERIFY(childNamed(part(0), QStringLiteral("Elsewhere")));
+}
+
+void TestMainWindow::aPartitionADECannotReadIsFormattedFromTheWindow() {
+    // IMP-032: a partition with no volume ADE can read — here, never
+    // formatted — offers Format, says what it means, and is formatted.
+    QTemporaryDir dir;
+    const QString path = dir.filePath(QStringLiteral("blank.hdf"));
+    const AdePartitionSpec specs[2] = {{"DH0", 4, nullptr, nullptr},
+                                       {"DH1", 4, "ofs", nullptr}};
+    QCOMPARE(ade_create_partitioned(path.toLocal8Bit().constData(), 16, specs, 2, nullptr, nullptr),
+             ADE_OK);
+    {
+        // DH1 is cylinders 258 to 513 of 32 blocks: its volume zeroed.
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadWrite));
+        file.seek(qint64(258) * 32 * 512);
+        file.write(QByteArray(4 * 1024 * 1024, '\0'));
+    }
+    MainWindow window;
+    window.openImage(path);
+    auto *tree = browser(window);
+    QTreeWidgetItem *dh1 = tree->topLevelItem(0)->child(1);
+    QVERIFY2(dh1->text(0).contains(QStringLiteral("no AmigaDOS volume")), qPrintable(dh1->text(0)));
+    select(window, dh1);
+    QApplication::processEvents();
+    QAction *format = nullptr;
+    for (QAction *top : window.menuBar()->actions()) {
+        if (!top->text().contains(QStringLiteral("Disk"))) continue;
+        for (QAction *item : top->menu()->actions()) {
+            if (item->text().contains(QStringLiteral("&Format"))) format = item;
+        }
+    }
+    QVERIFY(format);
+    QVERIFY2(format->isEnabled(), "offered on a partition ADE cannot read");
+
+    QString says;
+    QStringList types;
+    QTimer::singleShot(0, &window, [&says, &types] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog) return;
+        if (auto *label = dialog->findChild<QLabel *>(QStringLiteral("formatSays"))) {
+            says = label->text();
+        }
+        if (auto *type = dialog->findChild<QComboBox *>(QStringLiteral("formatType"))) {
+            for (int i = 0; i < type->count(); ++i) types << type->itemText(i);
+        }
+        dialog->accept();
+    });
+    format->trigger();
+    QVERIFY2(says.contains(QStringLiteral("cannot read")) && says.contains(QStringLiteral("DOS\\0")),
+             qPrintable(says));
+    QVERIFY2(!types.isEmpty() && types.first() == QStringLiteral("The one its table names"),
+             qPrintable(types.join(QStringLiteral(", "))));
+
+    // Accepted with the filesystem its table names: DH1 is a volume now.
+    dh1 = tree->topLevelItem(0)->child(1);
+    QVERIFY2(dh1->text(0).contains(QStringLiteral("\"DH1\"")), qPrintable(dh1->text(0)));
+    QVERIFY(window.makeFolder(dh1, QStringLiteral("Box")));
+    QVERIFY(childNamed(tree->topLevelItem(0)->child(1), QStringLiteral("Box")));
 }

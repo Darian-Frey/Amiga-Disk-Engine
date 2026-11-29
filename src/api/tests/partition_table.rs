@@ -13,6 +13,7 @@
     clippy::panic,
     clippy::manual_assert_eq,
     clippy::cast_possible_truncation,
+    clippy::arithmetic_side_effects,
     reason = "test scaffolding over disks it makes; disks are compared with assert!, since \
               assert_eq! would print megabytes of each"
 )]
@@ -540,4 +541,80 @@ fn growing_is_refused_where_it_cannot_be_and_nothing_changes() {
     );
     assert!(s.bytes() == before.as_slice());
     assert_eq!(s.partition(), Some("DH0"));
+}
+
+/// `bytes` with partition `index`'s volume zeroed and, given `dostype`, its
+/// table entry naming that filesystem instead — a partition HDToolBox left
+/// unformatted, or another filesystem's.
+fn unreadable(mut bytes: Vec<u8>, index: usize, dostype: Option<u32>) -> Vec<u8> {
+    let parts = table(&bytes);
+    let (first, blocks) = (parts[index].1 as usize, parts[index].2 as usize);
+    bytes[first * 512..(first + blocks) * 512].fill(0);
+    if let Some(raw) = dostype {
+        let name = parts[index].0.clone();
+        for b in 0..64usize {
+            let at = b * 512;
+            let block = &mut bytes[at..at + 512];
+            if &block[..4] == b"PART" && &block[0x25..0x25 + name.len()] == name.as_bytes() {
+                ade_core::layers::endian::put_u32(block, 0xc0, raw).unwrap();
+                ade_core::layers::filesystem::rdb::reseal(block);
+            }
+        }
+    }
+    bytes
+}
+
+#[test]
+fn a_partition_ade_cannot_read_is_formatted_and_nothing_else_is_done_there() {
+    // IMP-032. Unformatted: selected, every file edit refused naming it, and
+    // formatted with the filesystem its table names.
+    let bytes = unreadable(disk(24, &["DH0:6", "DH1:6:ofs"]), 1, None);
+    let mut s = session(bytes.clone());
+    s.select_partition("DH1").unwrap();
+    assert!(!s.has_volume());
+    let refused = s.make_dir(s.root(), b"Box").unwrap_err().to_string();
+    assert!(
+        refused.contains("partition DH1 holds no volume"),
+        "{refused}"
+    );
+    s.format(None).unwrap();
+    assert!(s.has_volume(), "selected, and now readable");
+    assert_eq!(
+        table(s.bytes().as_ref())[1].3,
+        0x444F_5300,
+        "OFS, as its table said"
+    );
+    assert_eq!(warnings(&s.bytes(), "DH1"), Vec::<String>::new());
+    let image = Image::from_bytes(s.bytes().to_vec()).unwrap();
+    let window = image
+        .partition_window(&image.partitions().unwrap().0[1])
+        .unwrap();
+    assert_eq!(Volume::mount(&window).unwrap().rootblock().name, b"DH1");
+    // And written into, now it can be.
+    s.add_file(s.root(), b"kept", b"after formatting").unwrap();
+    assert_eq!(
+        read(&s.bytes(), "DH1", "kept").as_deref(),
+        Some(&b"after formatting"[..])
+    );
+    assert!(s.undo() && s.undo());
+    assert!(*s.bytes() == bytes, "Undo takes it back");
+
+    // A PFS partition: no filesystem ADE writes is named, so one is asked
+    // for and nothing changes; given one, the table names it too.
+    let pfs = unreadable(disk(24, &["DH0:6", "DH1:6"]), 1, Some(0x5046_5300));
+    let mut s = session(pfs.clone());
+    s.select_partition("DH1").unwrap();
+    let refused = s.format(None).unwrap_err().to_string();
+    assert!(refused.contains("say which"), "{refused}");
+    assert!(*s.bytes() == pfs, "nothing written");
+    s.format_as(Some(b"Work"), Some(Dostype::from_raw(0x444F_5303).unwrap()))
+        .unwrap();
+    assert_eq!(table(&s.bytes())[1].3, 0x444F_5303);
+    assert_eq!(warnings(&s.bytes(), "DH1"), Vec::<String>::new());
+    assert!(read(&s.bytes(), "DH0", "nothing").is_none());
+    assert_eq!(
+        warnings(&s.bytes(), "DH0"),
+        Vec::<String>::new(),
+        "DH0 untouched"
+    );
 }

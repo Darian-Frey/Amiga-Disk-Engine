@@ -676,6 +676,15 @@ impl Session {
     /// The selected partition reformatted with a new filesystem: its volume's
     /// `writes`, at the partition's place on the disk, and its table entry's
     /// dostype, as one step.
+    /// The filesystem the selected partition's table entry names, when it is
+    /// an AmigaDOS one.
+    pub(super) fn table_dostype(&self) -> Option<Dostype> {
+        let current = self.partition()?.to_owned();
+        let table = self.read_table().ok()?;
+        let index = Self::table_index(&table, &current).ok()?;
+        Dostype::from_raw(table.parts.get(index)?.dostype).ok()
+    }
+
     pub(super) fn reformat_partition(
         &mut self,
         writes: &Writes,

@@ -11,8 +11,10 @@ Effort vocabulary: trivial | small | medium | large.
 
 ## Suggested
 
+## Applied
+
 ### IMP-032 A partition that holds no AmigaDOS volume cannot be formatted, from any surface
-**Status:** suggested
+**Status:** applied
 **Effort:** small
 **Found:** 2026-11-29, surveying what the window does on partitions (ROADMAP §Phase 6, The window).
 
@@ -24,7 +26,8 @@ Effort vocabulary: trivial | small | medium | large.
 
 **Trade-offs.** It is the one edit that would be kept without the health report's before-and-after: there is no *before* to compare. The table's checks and the new volume's own report would have to stand in, as they do for Add partition. And a partition of a filesystem ADE cannot read holds data nothing here can see, so the confirmation must say so plainly.
 
-## Applied
+**Applied 2026-11-29.** A partition with no volume ADE can mount is selected like any other; every file edit there is refused naming it (*partition DH1 holds no volume ADE can mount; format it*), and Format makes a volume of it. Nothing is read from the partition: the filesystem is the one asked for, or the one its table entry names when ADE writes that one — a `PFS\0` partition is refused until one is named — and the volume is named after the drive unless a name is given. The table entry is given the dostype with the bootblock, and the edit is the table edit Add partition makes: kept only if the table passes its checks and the new volume examines clean, and one step for Undo. From the command line, `ade format --partition=P [--type=T]`, which says the old contents are nothing ADE can read rather than that `carve` can find them; in the window, Format… on such a partition's row, its dialog saying ADE cannot read what is there and what its table names, and offering *the one its table names* only when that is a filesystem ADE writes. Checked by `a_partition_ade_cannot_read_is_formatted_and_nothing_else_is_done_there` and `aPartitionADECannotReadIsFormattedFromTheWindow`, both of which fail with the new path removed.
+
 
 ### IMP-031 The emulator tests leave every run behind, passed or failed
 **Status:** applied
