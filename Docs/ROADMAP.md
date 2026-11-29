@@ -175,7 +175,7 @@ Neither run is the F-001 bar, which requires a fuzz corpus rather than well-form
 
 ## Phase 6 — Hard disks as first-class images
 **Goal:** Everything ADE does for a floppy, it does for a hard disk image — unpartitioned hardfiles of any size AmigaDOS supports, and RDB-partitioned disks whose partition tables ADE can create and edit — so a hard disk is never the image ADE "only reads".
-**Status:** Not started — asked for 2026-11-12. Nothing here is committed to a design yet; parts need decision entries first, noted where.
+**Status:** Complete — asked for 2026-11-12, delivered by 2026-11-29. F-038 is delivered: every item below is checked off, its acceptance — including HDToolBox's own disks — has its evidence, and D-024's terms hold, part 3 as its confirmed reading. *(First written as: Not started — nothing here is committed to a design yet; parts need decision entries first, noted where.)*
 **Features in scope:** F-038 (new), F-018 *(its editing half, deferred by D-004 since 2026-08-28)*, C-005, C-002
 
 **Where it stands (surveyed 2026-11-12):**
