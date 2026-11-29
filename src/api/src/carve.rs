@@ -100,9 +100,16 @@ pub fn carve(image: &crate::Image) -> Vec<Carved> {
     // blocks counted from the partition's start (BUG-027): read as one disk,
     // every live file looked lost.
     let (claimed, _) = crate::layout::attribute(image);
+    let unit = u64::from(image.geometry().block_size()).max(1);
     let mut out = Vec::new();
     for area in image.areas() {
-        carve_area(&area, &claimed, area.first_block, &mut out);
+        // The map is in the image's blocks; a partition's of 2 KB is four
+        // of them (BUG-035).
+        let per = u64::from(area.source.get().geometry().block_size())
+            .checked_div(unit)
+            .unwrap_or(1)
+            .max(1);
+        carve_area(&area, &claimed, (area.first_block, per), &mut out);
     }
     out
 }
@@ -115,23 +122,23 @@ pub fn carve(image: &crate::Image) -> Vec<Carved> {
 pub fn carve_partition(image: &crate::Image, wanted: &str) -> Result<Vec<Carved>, String> {
     let (claimed, _, area) = crate::layout::attribute_partition(image, wanted)?;
     let mut out = Vec::new();
-    carve_area(&area, &claimed, 0, &mut out);
+    carve_area(&area, &claimed, (0, 1), &mut out);
     Ok(out)
 }
 
 /// Every header in `area` that `claimed` does not reach, `claimed` keyed
-/// from block `offset`.
+/// from block `offset` in blocks of which each of the area's is `per`.
 fn carve_area(
     area: &crate::inspect::Area<'_>,
     claimed: &std::collections::BTreeMap<u64, crate::layout::Owned>,
-    offset: u64,
+    (offset, per): (u64, u64),
     out: &mut Vec<Carved>,
 ) {
     let source = area.source.get();
     let total = source.geometry().total_blocks();
     let reserved = u64::from(source.geometry().reserved());
     for block in reserved..total {
-        if claimed.contains_key(&offset.saturating_add(block)) {
+        if claimed.contains_key(&offset.saturating_add(block.saturating_mul(per))) {
             continue;
         }
         let Ok(number) = u32::try_from(block) else {
@@ -165,7 +172,7 @@ pub fn carve_source(source: &dyn ade_block::BlockSource) -> Vec<Carved> {
         first_block: 0,
     };
     let mut out = Vec::new();
-    carve_area(&area, &claimed, 0, &mut out);
+    carve_area(&area, &claimed, (0, 1), &mut out);
     out
 }
 

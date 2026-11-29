@@ -341,7 +341,7 @@ int main(int argc, char **argv) {
        struct that disagrees by one field silently mis-colours a hex view. */
     AdeLayout *layout = ade_layout_open(image, ADE_WHOLE_IMAGE);
     if (layout == NULL) {
-        printf("no layout (a device: only ADE_WHOLE_IMAGE is mapped)\n");
+        printf("no layout\n");
     } else {
         size_t n = ade_layout_count(layout);
         printf("layout: %zu spans\n", n);
@@ -439,7 +439,38 @@ int main(int argc, char **argv) {
             AdeImage *device = ade_image_open(rdb_path, NULL, NULL);
             AdePartitions *table = device ? ade_partitions_open(device) : NULL;
             check(table != NULL && ade_partitions_count(table) == 2, "with its two partitions");
+            /* Where each sits, and the table's shape: 32 blocks a cylinder,
+               the first two the table's own, DH1 of OFS. */
+            AdePartitionPlace place;
+            AdeTableShape shape;
+            check(table != NULL && ade_partitions_place(table, 1, &place) == ADE_OK &&
+                      ade_partitions_place(table, 2, &place) == ADE_NOT_FOUND &&
+                      ade_partitions_place(table, 1, &place) == ADE_OK &&
+                      place.low_cylinder == 130 && place.high_cylinder == 255 &&
+                      place.cylinder_blocks == 32 &&
+                      place.filesystem.len > 0 &&
+                      memcmp(place.filesystem.data, "DOS\\0", 5) == 0,
+                  "a partition's place and filesystem");
+            check(table != NULL && ade_partitions_shape(table, &shape) == ADE_OK &&
+                      shape.cylinder_blocks == 32 && shape.low_cylinder == 2 &&
+                      shape.blocks == 4 * 2048,
+                  "the table's shape");
             ade_partitions_free(table);
+            /* A partition alone: its map, its damage, its lost files, its facts. */
+            AdeLayout *alone = device ? ade_layout_open(device, 1) : NULL;
+            check(alone != NULL && ade_layout_count(alone) > 1, "a partition is mapped alone");
+            ade_layout_free(alone);
+            AdeDamage *hurt = device ? ade_image_damage(device, 1) : NULL;
+            check(hurt != NULL && ade_damage_counts(hurt).known, "and its damage counted");
+            ade_damage_free(hurt);
+            AdeCarve *lost = device ? ade_carve_open_partition(device, 1) : NULL;
+            check(lost != NULL && ade_carve_count(lost) == 0, "nothing lost from it");
+            ade_carve_free(lost);
+            AdeSpecs *facts = device ? ade_specs_open_partition(device, 1) : NULL;
+            check(facts != NULL && ade_specs_count(facts) > 0, "and what it needs");
+            ade_specs_free(facts);
+            check(device == NULL || ade_specs_open_partition(device, 7) == NULL,
+                  "no partition 7");
             /* Its table edited (F-038): every call, as C sees them. */
             const uint8_t fast[] = "Fast";
             AdeBytes fast_name = { fast, sizeof fast - 1 };

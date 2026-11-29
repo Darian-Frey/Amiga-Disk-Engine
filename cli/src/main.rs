@@ -452,7 +452,7 @@ fn dispatch(args: &Args) -> ExitCode {
             args.partition.as_deref(),
         ),
         ("layout", 1) => layout(Path::new(p(0)), args.format, args.partition.as_deref()),
-        ("specs", 1) => specs(Path::new(p(0)), args.format),
+        ("specs", 1) => specs(Path::new(p(0)), args.format, args.partition.as_deref()),
         ("surface", 1) => surface(Path::new(p(0)), args.format),
         ("carve", 1) => carve(
             Path::new(p(0)),
@@ -556,8 +556,8 @@ fn refuse_partition(args: &Args) -> Option<ExitCode> {
     let why = match args.command.as_str() {
         "check" | "ls" | "extract" | "disasm" | "annotate" | "decode" | "find" | "scan"
         | "layout" | "carve" | "mkdir" | "put" | "rm" | "undelete" | "link" | "rename" | "mv"
-        | "repair" | "format" | "wipe" | "convert" => return None,
-        "specs" | "surface" | "info" | "identify" | "diff" | "consolidate" => {
+        | "repair" | "format" | "wipe" | "convert" | "specs" => return None,
+        "surface" | "info" | "identify" | "diff" | "consolidate" => {
             "it describes or works on the image as a whole"
         }
         _ => "it takes no partition",
@@ -622,7 +622,7 @@ fn usage() {
         "    ade find <image> <pattern>         search the image for text or hex (F-021)"
             .to_owned(),
         "    ade layout <image>                 map what occupies each block (F-022)".to_owned(),
-        "    ade specs <image>                  what the disk needs, and what it cannot say"
+        "    ade specs <image> [--partition=P]  what the disk needs, and what it cannot say"
             .to_owned(),
         "    ade surface <image>                what came off each track (F-029)".to_owned(),
         "    ade carve <image> [--all <dir>]    recover files nothing points at (F-030)".to_owned(),
@@ -1726,6 +1726,43 @@ fn track_lines(lines: &mut Vec<String>, i: &Inspection) {
     }
 }
 
+/// One partition's lines of the text report.
+fn partition_lines(lines: &mut Vec<String>, p: &ade_core::inspect::PartitionInfo) {
+    lines.push(format!(
+        "    {:<8} cylinders {}..{}, block {} + {} x {} bytes",
+        p.name,
+        p.low_cylinder,
+        p.high_cylinder,
+        p.first_block,
+        own_blocks(p),
+        p.block_size
+    ));
+    lines.push(format!(
+        "             dostype {:#010x}{}{}",
+        p.dostype,
+        if p.bootable { ", bootable" } else { "" },
+        if p.checksum_valid {
+            ""
+        } else {
+            ", PART checksum INVALID"
+        }
+    ));
+    match (&p.volume_name, &p.mount_error) {
+        (Some(name), _) => lines.push(format!("             volume {name:?}")),
+        (None, Some(why)) => lines.push(format!("             does not mount — {why}")),
+        (None, None) => {}
+    }
+}
+
+/// A partition's own blocks, to print beside its own block size: `blocks`
+/// counts the device's 512-byte ones (BUG-036).
+fn own_blocks(p: &ade_core::inspect::PartitionInfo) -> u64 {
+    p.blocks
+        .saturating_mul(512)
+        .checked_div(u64::from(p.block_size))
+        .unwrap_or(p.blocks)
+}
+
 fn device_lines(lines: &mut Vec<String>, i: &Inspection) {
     track_lines(lines, i);
 
@@ -1817,25 +1854,7 @@ fn device_lines(lines: &mut Vec<String>, i: &Inspection) {
     if !i.partitions.is_empty() {
         lines.push(format!("  partitions  {}", i.partitions.len()));
         for p in &i.partitions {
-            lines.push(format!(
-                "    {:<8} cylinders {}..{}, block {} + {} x {} bytes",
-                p.name, p.low_cylinder, p.high_cylinder, p.first_block, p.blocks, p.block_size
-            ));
-            lines.push(format!(
-                "             dostype {:#010x}{}{}",
-                p.dostype,
-                if p.bootable { ", bootable" } else { "" },
-                if p.checksum_valid {
-                    ""
-                } else {
-                    ", PART checksum INVALID"
-                }
-            ));
-            match (&p.volume_name, &p.mount_error) {
-                (Some(name), _) => lines.push(format!("             volume {name:?}")),
-                (None, Some(why)) => lines.push(format!("             does not mount — {why}")),
-                (None, None) => {}
-            }
+            partition_lines(lines, p);
         }
     }
     for f in &i.partition_faults {
@@ -3250,15 +3269,33 @@ fn surface(path: &Path, format: Format) -> ExitCode {
 }
 
 /// What a disk says it needs, with the evidence (F-028).
-fn specs(path: &Path, format: Format) -> ExitCode {
-    let opened = Input::open(path)
-        .map_err(ade_core::InspectionError::from)
-        .and_then(Input::specs);
-    let specs = match opened {
-        Ok(specs) => specs,
-        Err(e) => {
-            eprintln!("ade: {}: {e}", path.display());
-            return ExitCode::from(EXIT_UNREADABLE);
+fn specs(path: &Path, format: Format, partition: Option<&str>) -> ExitCode {
+    let specs = if let Some(wanted) = partition {
+        // One partition: its own boot blocks, filesystem and files.
+        let image = match open_image(path) {
+            Ok(i) => i,
+            Err(e) => {
+                eprintln!("ade: {}: {e}", path.display());
+                return ExitCode::from(EXIT_UNREADABLE);
+            }
+        };
+        match ade_core::specs::Specs::of_partition(&image, wanted) {
+            Ok(specs) => specs,
+            Err(e) => {
+                eprintln!("ade: {}: {e}", path.display());
+                return ExitCode::from(EXIT_USAGE);
+            }
+        }
+    } else {
+        let opened = Input::open(path)
+            .map_err(ade_core::InspectionError::from)
+            .and_then(Input::specs);
+        match opened {
+            Ok(specs) => specs,
+            Err(e) => {
+                eprintln!("ade: {}: {e}", path.display());
+                return ExitCode::from(EXIT_UNREADABLE);
+            }
         }
     };
 

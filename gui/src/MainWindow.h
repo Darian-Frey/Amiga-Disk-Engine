@@ -92,6 +92,21 @@ public:
     // false — closing nothing — if the answer is no.
     bool closeAll();
 
+    /// One row of a partition table as Disk ▸ Partitions ▸ Partition table…
+    /// shows it: the partition's index, or TableOwn for the cylinders the
+    /// table keeps for itself and Unused for a run of unused space; and its
+    /// cells — drive, volume, filesystem, cylinders, size, blocks, boot.
+    struct TableRow {
+        static constexpr int TableOwn = -1;
+        static constexpr int Unused = -2;
+        int partition = Unused;
+        QStringList cells;
+    };
+    /// The partition table of the hard disk `item` is on, in disk order: a
+    /// row per partition and per run of unused space. Empty for a disk with
+    /// no partition table.
+    QVector<TableRow> partitionTable(const QTreeWidgetItem *item) const;
+
     // --- Writing into a disk (D-018) --------------------------------------
     //
     // Public, and free of dialogs, so the tests can drive them: the menu
@@ -260,6 +275,7 @@ private slots:
     void bootPartitionSelected();
     void deletePartitionSelected();
     void growPartitionSelected();
+    void showPartitionTable();
     void importPartitionSelected();
     void exportPartitionSelected();
     void volumeToDiskSelected();
@@ -328,10 +344,23 @@ private:
     // A file entry's bytes, or empty for a directory or an unreadable one.
     void showHit(QTreeWidgetItem *item);
     void showWholeDisk(QTreeWidgetItem *item);
-    /// Make the map show the disk `item` is on, if it shows another.
+    /// Make the map show the disk `item` is on — or the partition, for
+    /// anything inside one — if it shows another.
     void mapDiskOf(QTreeWidgetItem *item);
-    /// Draw the map of `open`'s disk.
-    void buildMap(const Open &open);
+    /// Draw the map of `open`'s disk, or of its partition `partition`.
+    void buildMap(const Open &open, quint32 partition = ADE_WHOLE_IMAGE);
+    /// Where a partition is on its disk, in bytes, and its block size: the
+    /// whole image for ADE_WHOLE_IMAGE, or for an index naming none.
+    struct Area {
+        quint32 partition = ADE_WHOLE_IMAGE;
+        quint64 offset = 0;
+        quint64 size = 0;
+        quint32 blockSize = 512;
+    };
+    static Area areaOf(const Open &open, quint32 partition);
+    /// The disk's name, and the partition's after it when there is one:
+    /// "work.hdf, DH1". What a title or a message names an edit's place by.
+    static QString placeName(const Open &open, quint32 partition);
     void showLegend(const QVector<HexRegion> &regions);
     void showMapLegend(const QVector<HexRegion> &regions, const ade::DiskDamage &damage);
     void goToOffset(quint64 offset);
@@ -408,12 +437,16 @@ private:
     /// looked up in the disk being scrolled rather than in whichever open
     /// image happens to hold that block number.
     qulonglong m_diskImage = 0;
-    quint32 m_diskPartition = 0;
+    quint32 m_diskPartition = ADE_WHOLE_IMAGE;
     /// Which image the map shows, or none. The map belongs to a disk, not to
     /// a row, so selecting a file picks its blocks out on its own disk's map
     /// — built first if the map shows another disk, or none yet.
     static constexpr qulonglong NoMap = ~qulonglong{0};
     qulonglong m_mapImage = NoMap;
+    /// And which partition of it, ADE_WHOLE_IMAGE for the disk; and the size
+    /// of a cell of it in bytes, the partition's own block size.
+    quint32 m_mapPartition = ADE_WHOLE_IMAGE;
+    quint32 m_mapBlockSize = 512;
     /// The row currently marked as "this is what you are looking at".
     QTreeWidgetItem *m_marked = nullptr;
     QPlainTextEdit *m_text = nullptr;
@@ -497,6 +530,10 @@ private:
     QAction *m_importPartition = nullptr;
     QAction *m_exportPartition = nullptr;
     QAction *m_volumeToDisk = nullptr;
+    QAction *m_partitionTable = nullptr;
+    /// The tree's row for partition `index` of image `image`, or the disk's
+    /// own for ADE_WHOLE_IMAGE; null if there is none.
+    QTreeWidgetItem *rowFor(qulonglong image, quint32 index) const;
     ChoosePath m_chooseHardfileSave;
     ChoosePath m_chooseHardfileOpen;
     // A name no partition of the disk has yet: DH0, DH1, ...

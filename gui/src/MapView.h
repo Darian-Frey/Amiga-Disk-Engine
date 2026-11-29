@@ -11,6 +11,8 @@
 #include <ade.h>
 
 #include <QVector>
+
+#include <algorithm>
 #include <QWidget>
 
 class MapView : public QWidget {
@@ -40,6 +42,20 @@ public:
     void setDamage(const QVector<QPair<quint32, int>> &blocks);
     /// The colour a kind of damage is drawn in.
     static QColor damageColourFor(const QPalette &palette, int kind);
+
+    /// How many blocks it maps, how large each is, and how many the
+    /// highlighted entry owns — what a test can ask of a picture.
+    quint64 blockCount() const { return static_cast<quint64>(m_region.size()); }
+    quint32 blockSize() const { return m_blockSize; }
+    quint64 highlightedBlocks() const {
+        if (m_highlight == 0) return 0;
+        return static_cast<quint64>(std::count(m_owner.cbegin(), m_owner.cend(), m_highlight));
+    }
+    /// How many blocks are marked damaged.
+    quint64 damagedBlocks() const {
+        return static_cast<quint64>(
+            std::count_if(m_damage.cbegin(), m_damage.cend(), [](qint8 d) { return d >= 0; }));
+    }
 
     /// The colour a region is drawn in.
     ///

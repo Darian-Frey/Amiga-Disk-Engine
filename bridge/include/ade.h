@@ -200,6 +200,34 @@ size_t         ade_partitions_count(const AdePartitions *partitions);
 /* Copies partition `index` into `*out`. ADE_NOT_FOUND past the end. */
 AdeResult      ade_partitions_entry(const AdePartitions *partitions, size_t index,
                                     AdePartition *out);
+
+/* Where a partition sits in its table, how the Amiga boots from it, and its
+ * filesystem named — what a partition-table view shows beside AdePartition.
+ * `filesystem` borrows from the AdePartitions, as the names do: UTF-8, as
+ * "DOS\3 (FFS, INTL)", or the tag itself, "PFS\0", for one ADE does not
+ * write. */
+typedef struct {
+    uint32_t low_cylinder;    /* first cylinder, inclusive, its own        */
+    uint32_t high_cylinder;   /* last cylinder, inclusive                  */
+    /* Its own cylinder in the disk's 512-byte blocks — the disk's, unless the
+     * partition was given cylinders of its own (F-038). */
+    uint32_t cylinder_blocks;
+    int32_t  boot_priority;   /* of bootable partitions, highest first     */
+    AdeBytes filesystem;
+} AdePartitionPlace;
+/* ADE_NOT_FOUND past the end. */
+AdeResult      ade_partitions_place(const AdePartitions *partitions, size_t index,
+                                    AdePartitionPlace *out);
+
+/* Where partitions may go on the disk. Cylinders below low_cylinder are the
+ * table's own; past high_cylinder, or past the disk's blocks, none may go. */
+typedef struct {
+    uint32_t cylinder_blocks; /* the disk's cylinder, in 512-byte blocks */
+    uint32_t low_cylinder;
+    uint32_t high_cylinder;
+    uint64_t blocks;          /* the disk's 512-byte blocks              */
+} AdeTableShape;
+AdeResult      ade_partitions_shape(const AdePartitions *partitions, AdeTableShape *out);
 void           ade_partitions_free(AdePartitions *partitions);
 
 /* List a directory. `block` is a root block or an entry's block; `partition`
@@ -265,11 +293,16 @@ typedef struct {
  * — everything past the reserved blocks is then unclaimed, and the bootblock
  * is still named, because C-008 keeps those two facts separate.
  *
- * Only ADE_WHOLE_IMAGE is mapped today: pass a partition index and this
- * returns NULL. A device's map would have to place several volumes, each with
- * its own block size, at absolute offsets on the device — and no image in the
- * 4,652-image corpus carries an RDB, so there is nothing to verify such a map
- * against. Refused rather than guessed.
+ * With ADE_WHOLE_IMAGE the image is mapped: on a partitioned disk, in the
+ * disk's 512-byte blocks, with its partition table and every partition at its
+ * place, a partition of larger blocks covering several of the disk's blocks
+ * with each of its own. With a partition index, that partition alone, in its
+ * own blocks and numbering from its first, as a floppy is — offsets from the
+ * partition's start. NULL for an index that names no partition.
+ *
+ * owner_block is numbered in the owner's partition: on a whole disk's map,
+ * two partitions can each have an entry at the same block number, so match it
+ * only within the partition's offsets.
  *
  * Free with ade_layout_free. */
 AdeLayout *ade_layout_open(const AdeImage *image, uint32_t partition);
@@ -286,7 +319,8 @@ const char *ade_region_describes(AdeRegion region);
 /* What the health report finds wrong with each block, for the map (F-027):
  * each block once, by the worst thing wrong with it, and the counts a legend
  * gives beside the map. Read from the disk as it now stands, edits included.
- * Only ADE_WHOLE_IMAGE, as the map; NULL for a partition. Free with
+ * The image's or one partition's, numbered as ade_layout_open numbers the
+ * same; NULL for an index that names no partition. Free with
  * ade_damage_free. */
 typedef enum {
     ADE_DAMAGE_CROSS_LINKED = 0, /* two files claim the block            */
@@ -402,6 +436,10 @@ size_t ade_surface_read(const AdeImage *image, AdeTrack *out, size_t count);
  *
  * Free with ade_carve_free. */
 AdeCarve *ade_carve_open(const AdeImage *image);
+/* As ade_carve_open, for one partition alone: its lost headers, numbered
+ * from its start. ADE_WHOLE_IMAGE is ade_carve_open; NULL for an index that
+ * names no partition. */
+AdeCarve *ade_carve_open_partition(const AdeImage *image, uint32_t partition);
 size_t    ade_carve_count(const AdeCarve *carve);
 void      ade_carve_free(AdeCarve *carve);
 
@@ -454,6 +492,11 @@ AdeResult ade_carve_write(const AdeImage *image, const AdeCarve *carve,
  *
  * Free with ade_specs_free. */
 AdeSpecs *ade_specs_open(const AdeImage *image);
+/* As ade_specs_open, for one partition of a hard disk: which it is, its size
+ * and whether the Amiga starts from it, and its own boot blocks, filesystem
+ * and the libraries its files name. ADE_WHOLE_IMAGE is ade_specs_open; NULL
+ * for an index that names no partition. */
+AdeSpecs *ade_specs_open_partition(const AdeImage *image, uint32_t partition);
 size_t    ade_specs_count(const AdeSpecs *specs);
 /* The claim, and the evidence for it. Both borrow from the AdeSpecs and are
  * valid until it is freed; empty past the end. */

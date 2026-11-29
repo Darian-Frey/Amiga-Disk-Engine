@@ -138,6 +138,33 @@ impl Specs {
         Self::of(image, &ade_container::bytes::Flat(image.source()))
     }
 
+    /// Read what one partition of a hard disk will admit to: where it is and
+    /// whether it boots, from the partition table; and its own boot blocks,
+    /// filesystem and the libraries its files name, as a floppy's are read.
+    /// `wanted` is a drive name or an index.
+    ///
+    /// # Errors
+    /// No partition table, or no partition `wanted` names.
+    pub fn of_partition(image: &crate::Image, wanted: &str) -> Result<Self, String> {
+        let area = image.area(wanted)?;
+        let (parts, _) = image.partitions().map_err(|e| e.to_string())?;
+        let index = crate::find_partition(&parts, wanted)?;
+        let part = parts
+            .get(index)
+            .ok_or_else(|| format!("no partition {wanted:?}"))?;
+        let source = area.source.get();
+        let bytes = ade_container::bytes::Flat(source);
+        let mut specs = Self::default();
+        specs.partition(part);
+        specs.storage(image);
+        specs.boot(&bytes);
+        if let Ok(volume) = ade_filesystem::volume::Volume::mount(source) {
+            specs.dostype(&volume);
+        }
+        specs.libraries(&bytes);
+        Ok(specs)
+    }
+
     /// Read what `bytes` will admit to, using `image` for its structure.
     #[must_use]
     pub fn of(image: &crate::Image, bytes: &dyn ByteSource) -> Self {
@@ -178,6 +205,39 @@ impl Specs {
                     geometry.block_size()
                 ),
             ),
+        };
+        self.facts.push(Fact { what, because });
+    }
+
+    /// Which partition it is, how large, and whether the Amiga starts from it.
+    fn partition(&mut self, part: &ade_filesystem::rdb::Partition) {
+        let name = String::from_utf8_lossy(&part.name).into_owned();
+        let bytes = part.block_count().saturating_mul(512);
+        let own = bytes.checked_div(u64::from(part.block_size)).unwrap_or(0);
+        self.facts.push(Fact {
+            what: format!(
+                "Partition {name}: {} MB in blocks of {} bytes",
+                bytes / (1024 * 1024),
+                part.block_size
+            ),
+            because: format!(
+                "cylinders {} to {} of the partition table: {own} blocks",
+                part.low_cylinder, part.high_cylinder
+            ),
+        });
+        let (what, because) = if part.bootable {
+            (
+                format!(
+                    "The Amiga can start from {name}: of the bootable partitions it \
+                     tries the highest priority first"
+                ),
+                format!("bootable, priority {}", part.boot_priority),
+            )
+        } else {
+            (
+                format!("The Amiga does not start from {name}"),
+                "not marked bootable in the partition table".to_owned(),
+            )
         };
         self.facts.push(Fact { what, because });
     }
@@ -251,6 +311,11 @@ impl Specs {
     /// somebody that nothing here can support.
     fn volume(&mut self, image: &crate::Image) {
         let Ok(volume) = image.volume() else { return };
+        self.dostype(&volume);
+    }
+
+    /// [`Self::volume`] for a volume mounted.
+    fn dostype(&mut self, volume: &ade_filesystem::volume::Volume<'_>) {
         let Some(dostype) = volume.dostype() else {
             return;
         };

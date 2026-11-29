@@ -766,9 +766,7 @@ fn a_layout_tiles_the_whole_image_and_tolerates_null() {
     // SAFETY: a live handle.
     unsafe { ade::ade_layout_free(layout) };
 
-    // A partition index is refused rather than guessed at: no image in the
-    // corpus carries an RDB, so a device's map has nothing to be checked
-    // against.
+    // A floppy has no partitions, so an index names none.
     // SAFETY: a live handle.
     assert!(unsafe { ade::ade_layout_open(image, 0) }.is_null());
 
@@ -1686,7 +1684,7 @@ fn a_program_on_the_disk_lists_and_a_text_file_says_why_not() {
         ade::ade_damage_free(damage);
         assert!(
             ade::ade_image_damage(image, 0).is_null(),
-            "a partition is refused"
+            "a floppy has no partition 0"
         );
         assert!(!std::ffi::CStr::from_ptr(ade::ade_damage_name(0)).is_empty());
         assert!(std::ffi::CStr::from_ptr(ade::ade_damage_name(99)).is_empty());
@@ -3514,6 +3512,131 @@ fn partitions_of_larger_blocks_are_made_through_the_abi() {
             ade::ade_partition_add_blocks(none(), &raw const second, 2048, none(), none()),
             AdeResult::NullArgument
         );
+        ade::ade_image_free(image);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Every span of a map, as (offset, length, block, blocks, region).
+///
+/// # Safety
+/// `layout` must be a live handle.
+unsafe fn spans(layout: *mut ade::AdeLayout) -> Vec<(u64, u64, u64, u64, u32)> {
+    // SAFETY: the caller's.
+    unsafe {
+        (0..ade::ade_layout_count(layout))
+            .map(|i| {
+                let mut s: ade::AdeSpan = std::mem::zeroed();
+                assert_eq!(ade::ade_layout_span(layout, i, &raw mut s), AdeResult::Ok);
+                (s.offset, s.length, s.block, s.blocks, s.region)
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn a_partition_is_mapped_alone_through_the_abi() {
+    // A partition index maps that partition in its own blocks, from its own
+    // block 0; the whole disk's map is the disk's 512-byte blocks.
+    let dir = std::env::temp_dir().join(format!("ade-abi-pmap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let made = CString::new(dir.join("made.hdf").to_str().unwrap()).unwrap();
+    let [dh0, dh1] = ["DH0", "DH1"].map(|n| CString::new(n).unwrap());
+    let specs = [&dh0, &dh1].map(|name| ade::AdePartitionSpec {
+        name: name.as_ptr(),
+        megabytes: 4,
+        type_name: std::ptr::null(),
+        volume_name: std::ptr::null(),
+    });
+    // SAFETY: valid strings and specs; handles freed once.
+    unsafe {
+        assert_eq!(
+            ade::ade_create_partitioned_blocks(
+                made.as_ptr(),
+                16,
+                specs.as_ptr(),
+                2,
+                std::ptr::null(),
+                2048,
+                std::ptr::null_mut()
+            ),
+            AdeResult::Ok
+        );
+        let image = ade::ade_image_open(made.as_ptr(), std::ptr::null(), std::ptr::null_mut());
+        assert!(!image.is_null());
+
+        let whole = ade::ade_layout_open(image, ade::ADE_WHOLE_IMAGE);
+        let all = spans(whole);
+        ade::ade_layout_free(whole);
+        assert_eq!(all.iter().map(|s| s.1).sum::<u64>(), 16 * 1024 * 1024);
+        assert!(all.iter().all(|s| s.1 == s.3 * 512), "the disk's blocks");
+
+        for index in 0..2 {
+            let layout = ade::ade_layout_open(image, index);
+            assert!(!layout.is_null(), "partition {index}");
+            let own = spans(layout);
+            ade::ade_layout_free(layout);
+            assert_eq!(
+                own.first().map(|s| (s.0, s.2)),
+                Some((0, 0)),
+                "from its start"
+            );
+            assert_eq!(own.iter().map(|s| s.1).sum::<u64>(), 4 * 1024 * 1024);
+            assert!(own.iter().all(|s| s.1 == s.3 * 2048), "its own blocks");
+            // Its boot blocks, its rootblock in the middle, its bitmap.
+            assert_eq!(own[0].4, 0, "the boot blocks");
+            assert!(own.iter().any(|s| s.2 == 1024 && s.4 == 1), "the rootblock");
+
+            let damage = ade::ade_image_damage(image, index);
+            assert!(!damage.is_null());
+            let counts = ade::ade_damage_counts(damage);
+            assert!(counts.known);
+            assert_eq!(counts.blocks, 2048 - 2, "its blocks past the reserved two");
+            assert_eq!(ade::ade_damage_count(damage), 0);
+            ade::ade_damage_free(damage);
+        }
+        assert!(ade::ade_layout_open(image, 2).is_null(), "no partition 2");
+
+        // The table: where each partition sits, and where partitions may go.
+        let table = ade::ade_partitions_open(image);
+        assert!(!table.is_null());
+        let mut shape: ade::AdeTableShape = std::mem::zeroed();
+        assert_eq!(
+            ade::ade_partitions_shape(table, &raw mut shape),
+            AdeResult::Ok
+        );
+        assert_eq!(
+            (shape.cylinder_blocks, shape.low_cylinder, shape.blocks),
+            (32, 2, 16 * 2048)
+        );
+        let mut place: ade::AdePartitionPlace = std::mem::zeroed();
+        assert_eq!(
+            ade::ade_partitions_place(table, 1, &raw mut place),
+            AdeResult::Ok
+        );
+        assert_eq!((place.low_cylinder, place.high_cylinder), (258, 513));
+        assert_eq!(place.cylinder_blocks, 32);
+        let fs = std::slice::from_raw_parts(place.filesystem.data, place.filesystem.len);
+        assert!(fs.starts_with(b"DOS\\"), "{}", String::from_utf8_lossy(fs));
+        assert_eq!(
+            ade::ade_partitions_place(table, 2, &raw mut place),
+            AdeResult::NotFound
+        );
+        assert_eq!(
+            ade::ade_partitions_shape(std::ptr::null(), &raw mut shape),
+            AdeResult::NullArgument
+        );
+        ade::ade_partitions_free(table);
+        let lost = ade::ade_carve_open_partition(image, 1);
+        assert!(!lost.is_null());
+        assert_eq!(ade::ade_carve_count(lost), 0);
+        ade::ade_carve_free(lost);
+        assert!(ade::ade_carve_open_partition(image, 2).is_null());
+        let facts = ade::ade_specs_open_partition(image, 1);
+        assert!(!facts.is_null() && ade::ade_specs_count(facts) > 0);
+        ade::ade_specs_free(facts);
+        assert!(ade::ade_image_damage(image, 2).is_null());
         ade::ade_image_free(image);
     }
     let _ = std::fs::remove_dir_all(&dir);

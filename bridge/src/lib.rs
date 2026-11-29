@@ -178,6 +178,40 @@ pub struct AdeEntry {
 /// a special case of an image, it is what an image is when it has an RDB.
 pub const ADE_WHOLE_IMAGE: u32 = u32::MAX;
 
+/// Where a partition sits in its table, how the Amiga boots from it, and its
+/// filesystem named: what a partition-table view shows beside an
+/// [`AdePartition`], whose layout is fixed.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct AdePartitionPlace {
+    /// Its first cylinder, inclusive, in its own cylinders.
+    pub low_cylinder: u32,
+    /// Its last cylinder, inclusive.
+    pub high_cylinder: u32,
+    /// Its own cylinder in the device's 512-byte blocks: heads times blocks
+    /// per track, which is the disk's unless the partition has its own (F-038).
+    pub cylinder_blocks: u32,
+    /// Among bootable partitions, the highest is tried first.
+    pub boot_priority: i32,
+    /// The filesystem its table entry names — `DOS\3 (FFS, INTL)`, or the
+    /// tag itself, `PFS\0`, for one that is not AmigaDOS's. UTF-8.
+    pub filesystem: AdeBytes,
+}
+
+/// The shape of a partition table: where partitions may go.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AdeTableShape {
+    /// The disk's cylinder in its 512-byte blocks (`CylBlocks`).
+    pub cylinder_blocks: u32,
+    /// The first cylinder partitions may use; before it is the table's own.
+    pub low_cylinder: u32,
+    /// The last cylinder partitions may use.
+    pub high_cylinder: u32,
+    /// The disk's 512-byte blocks.
+    pub blocks: u64,
+}
+
 /// One partition of a device.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -225,6 +259,8 @@ pub struct AdePartitions {
     #[allow(dead_code, reason = "keeps the name buffers alive for `entries`")]
     names: Vec<Vec<u8>>,
     entries: Vec<AdePartition>,
+    places: Vec<AdePartitionPlace>,
+    shape: AdeTableShape,
 }
 
 /// An open image. Opaque to C.
@@ -849,8 +885,9 @@ pub unsafe extern "C" fn ade_partitions_open(image: *const AdeImage) -> *mut Ade
             return std::ptr::null_mut();
         }
 
-        let mut names: Vec<Vec<u8>> = Vec::with_capacity(partitions.len().saturating_mul(2));
+        let mut names: Vec<Vec<u8>> = Vec::with_capacity(partitions.len().saturating_mul(3));
         let mut entries = Vec::with_capacity(partitions.len());
+        let mut places = Vec::with_capacity(partitions.len());
         for partition in &partitions {
             // Whether it mounts is worth more than whether it is flagged
             // bootable, and only mounting it answers that. A `PFS\0` partition
@@ -879,8 +916,34 @@ pub unsafe extern "C" fn ade_partitions_open(image: *const AdeImage) -> *mut Ade
                 bootable: partition.bootable,
                 mounts: mounted.is_some(),
             });
+            names.push(filesystem_name(partition.dostype).into_bytes());
+            let fs_index = names.len().saturating_sub(1);
+            places.push(AdePartitionPlace {
+                low_cylinder: partition.low_cylinder,
+                high_cylinder: partition.high_cylinder,
+                cylinder_blocks: partition
+                    .surfaces
+                    .saturating_mul(partition.blocks_per_track)
+                    .saturating_mul(partition.unit.max(512) / 512),
+                boot_priority: partition.boot_priority,
+                filesystem: AdeBytes::of(names.get(fs_index).map_or(&[][..], Vec::as_slice)),
+            });
         }
-        Box::into_raw(Box::new(AdePartitions { names, entries }))
+        let shape = match handle.rdb() {
+            Ok(Some(rdb)) => AdeTableShape {
+                cylinder_blocks: rdb.cylinder_blocks,
+                low_cylinder: rdb.lo_cylinder,
+                high_cylinder: rdb.hi_cylinder,
+                blocks: handle.geometry().total_blocks(),
+            },
+            _ => AdeTableShape::default(),
+        };
+        Box::into_raw(Box::new(AdePartitions {
+            names,
+            entries,
+            places,
+            shape,
+        }))
     })
 }
 
@@ -913,12 +976,11 @@ pub struct AdeSpan {
     pub owner_block: u32,
 }
 
-/// Map what occupies every block of an image (F-022).
-///
-/// Only [`ADE_WHOLE_IMAGE`] is mapped: a partition index returns null. A
-/// device's map would place several volumes, each with its own block size, at
-/// absolute offsets, and no image in the corpus carries an RDB — there is
-/// nothing to check such a map against, so it is refused rather than guessed.
+/// Map what occupies every block of an image (F-022): with
+/// [`ADE_WHOLE_IMAGE`] the image — on a device, every partition at its place
+/// in the device's blocks — and with a partition index that partition alone,
+/// in its own blocks and numbering, as a floppy is mapped. Null for an index
+/// that names no partition.
 ///
 /// Release with [`ade_layout_free`].
 ///
@@ -927,13 +989,17 @@ pub struct AdeSpan {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ade_layout_open(image: *const AdeImage, partition: u32) -> *mut AdeLayout {
     with_image(image, std::ptr::null_mut(), |image| {
-        if partition != ADE_WHOLE_IMAGE {
-            return std::ptr::null_mut();
-        }
         let Some(handle) = image.image.as_ref() else {
             return std::ptr::null_mut();
         };
-        let map = ade_core::layout::Layout::of(handle);
+        let map = if partition == ADE_WHOLE_IMAGE {
+            ade_core::layout::Layout::of(handle)
+        } else {
+            match ade_core::layout::Layout::of_partition(handle, &partition.to_string()) {
+                Ok(map) => map,
+                Err(_) => return std::ptr::null_mut(),
+            }
+        };
 
         let mut owners: Vec<Vec<u8>> = Vec::with_capacity(map.spans.len());
         let mut spans = Vec::with_capacity(map.spans.len());
@@ -1090,11 +1156,33 @@ pub struct AdeCarve {
 /// `image` must be a live handle or null.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ade_carve_open(image: *const AdeImage) -> *mut AdeCarve {
+    // SAFETY: the caller's contract, passed on.
+    unsafe { ade_carve_open_partition(image, ADE_WHOLE_IMAGE) }
+}
+
+/// [`ade_carve_open`] for one partition alone, its blocks numbered from its
+/// start — or, with [`ADE_WHOLE_IMAGE`], the image and every partition of
+/// it. Null for an index that names no partition.
+///
+/// # Safety
+/// `image` must be a live handle or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ade_carve_open_partition(
+    image: *const AdeImage,
+    partition: u32,
+) -> *mut AdeCarve {
     with_image(image, std::ptr::null_mut(), |image| {
         let Some(handle) = image.image.as_ref() else {
             return std::ptr::null_mut();
         };
-        let found = ade_core::carve::carve(handle);
+        let found = if partition == ADE_WHOLE_IMAGE {
+            ade_core::carve::carve(handle)
+        } else {
+            match ade_core::carve::carve_partition(handle, &partition.to_string()) {
+                Ok(found) => found,
+                Err(_) => return std::ptr::null_mut(),
+            }
+        };
         let names = found
             .iter()
             .map(|c| ade_core::carve::recovered_name(c).into_bytes())
@@ -1327,11 +1415,34 @@ pub struct AdeSpecs {
 /// `image` must be a live handle or null.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ade_specs_open(image: *const AdeImage) -> *mut AdeSpecs {
+    // SAFETY: the caller's contract, passed on.
+    unsafe { ade_specs_open_partition(image, ADE_WHOLE_IMAGE) }
+}
+
+/// [`ade_specs_open`] for one partition of a hard disk: where it is and
+/// whether it boots, and its own boot blocks, filesystem and libraries. With
+/// [`ADE_WHOLE_IMAGE`], the image. Null for an index that names no
+/// partition.
+///
+/// # Safety
+/// `image` must be a live handle or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ade_specs_open_partition(
+    image: *const AdeImage,
+    partition: u32,
+) -> *mut AdeSpecs {
     with_image(image, std::ptr::null_mut(), |image| {
         let Some(handle) = image.image.as_ref() else {
             return std::ptr::null_mut();
         };
-        let specs = ade_core::specs::Specs::of_image(handle);
+        let specs = if partition == ADE_WHOLE_IMAGE {
+            ade_core::specs::Specs::of_image(handle)
+        } else {
+            match ade_core::specs::Specs::of_partition(handle, &partition.to_string()) {
+                Ok(specs) => specs,
+                Err(_) => return std::ptr::null_mut(),
+            }
+        };
         Box::into_raw(Box::new(AdeSpecs {
             facts: specs
                 .facts
@@ -2101,13 +2212,24 @@ pub unsafe extern "C" fn ade_image_damage(
     partition: u32,
 ) -> *mut AdeDamage {
     with_image(image, std::ptr::null_mut(), |image| {
-        if partition != ADE_WHOLE_IMAGE {
-            return std::ptr::null_mut();
-        }
         let Some(handle) = image.image.as_ref() else {
             return std::ptr::null_mut();
         };
-        let blocks = ade_core::image_damage(handle)
+        let (damage, counted, map) = if partition == ADE_WHOLE_IMAGE {
+            (
+                ade_core::image_damage(handle),
+                ade_core::image_block_counts(handle),
+                ade_core::layout::Layout::of(handle),
+            )
+        } else {
+            let wanted = partition.to_string();
+            let Ok(map) = ade_core::layout::Layout::of_partition(handle, &wanted) else {
+                return std::ptr::null_mut();
+            };
+            let (damage, counted) = ade_core::partition_damage(handle, &wanted);
+            (damage, counted, map)
+        };
+        let blocks = damage
             .into_iter()
             .map(|(block, damage)| AdeDamagedBlock {
                 block,
@@ -2121,20 +2243,17 @@ pub unsafe extern "C" fn ade_image_damage(
                 },
             })
             .collect();
-        let counts = ade_core::image_block_counts(handle).map_or_else(
-            AdeBlockCounts::default,
-            |(covered, used)| {
-                let (files, in_pieces) = ade_core::layout::Layout::of(handle).files();
-                AdeBlockCounts {
-                    blocks: covered,
-                    used,
-                    free: covered.saturating_sub(used),
-                    files: files as u64,
-                    in_pieces: in_pieces as u64,
-                    known: true,
-                }
-            },
-        );
+        let counts = counted.map_or_else(AdeBlockCounts::default, |(covered, used)| {
+            let (files, in_pieces) = map.files();
+            AdeBlockCounts {
+                blocks: covered,
+                used,
+                free: covered.saturating_sub(used),
+                files: files as u64,
+                in_pieces: in_pieces as u64,
+                known: true,
+            }
+        });
         Box::into_raw(Box::new(AdeDamage { blocks, counts }))
     })
 }
@@ -2352,6 +2471,74 @@ pub unsafe extern "C" fn ade_partitions_count(partitions: *const AdePartitions) 
     guard(0, || {
         // SAFETY: the caller's contract; null is checked.
         unsafe { partitions.as_ref() }.map_or(0, |p| p.entries.len())
+    })
+}
+
+/// The filesystem a dostype names, for a person: AmigaDOS's by its name,
+/// any other by its tag.
+fn filesystem_name(raw: u32) -> String {
+    if let Ok(dostype) = ade_core::layers::filesystem::dostype::Dostype::from_raw(raw) {
+        return dostype.to_string();
+    }
+    let mut tag = [0u8; 4];
+    let _ = ade_core::layers::endian::put_u32(&mut tag, 0, raw);
+    tag.iter()
+        .map(|&b| {
+            if b.is_ascii_graphic() {
+                char::from(b).to_string()
+            } else {
+                format!("\\{b}")
+            }
+        })
+        .collect()
+}
+
+/// Where partition `index` sits in its table, how it boots, and its
+/// filesystem named.
+///
+/// # Safety
+/// `partitions` must be a live handle or null, and `out` writable or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ade_partitions_place(
+    partitions: *const AdePartitions,
+    index: usize,
+    out: *mut AdePartitionPlace,
+) -> AdeResult {
+    guard(AdeResult::Internal, || {
+        // SAFETY: the caller's contract; both are checked for null.
+        let Some(table) = (unsafe { partitions.as_ref() }) else {
+            return AdeResult::NullArgument;
+        };
+        let Some(slot) = (unsafe { out.as_mut() }) else {
+            return AdeResult::NullArgument;
+        };
+        let Some(place) = table.places.get(index) else {
+            return AdeResult::NotFound;
+        };
+        *slot = *place;
+        AdeResult::Ok
+    })
+}
+
+/// The table's shape: the disk's cylinders and where partitions may go.
+///
+/// # Safety
+/// `partitions` must be a live handle or null, and `out` writable or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ade_partitions_shape(
+    partitions: *const AdePartitions,
+    out: *mut AdeTableShape,
+) -> AdeResult {
+    guard(AdeResult::Internal, || {
+        // SAFETY: the caller's contract; both are checked for null.
+        let Some(table) = (unsafe { partitions.as_ref() }) else {
+            return AdeResult::NullArgument;
+        };
+        let Some(slot) = (unsafe { out.as_mut() }) else {
+            return AdeResult::NullArgument;
+        };
+        *slot = table.shape;
+        AdeResult::Ok
     })
 }
 

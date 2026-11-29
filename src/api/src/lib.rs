@@ -35,7 +35,7 @@ pub use consolidate::{Consolidation, Diff, consolidate, diff};
 pub use convert::{Conversion, conversion};
 pub use health::{
     BitmapHealth, Damage, DirCacheHealth, DiskKind, Examined, Finding, Health, Severity,
-    damaged_blocks, examine, examine_partition, image_block_counts, image_damage,
+    damaged_blocks, examine, examine_partition, image_block_counts, image_damage, partition_damage,
 };
 pub use input::Input;
 pub(crate) use inspect::find_partition;

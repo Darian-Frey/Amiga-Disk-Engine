@@ -388,3 +388,25 @@ fn a_partitioned_disk_that_is_not_one_is_refused_and_nothing_is_written() {
     }
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn info_counts_a_partitions_own_blocks_beside_its_block_size() {
+    // BUG-036: a 4 MB partition of 2 KB blocks holds 2,048 of them; `info`
+    // printed the device's 8,192 beside 2,048 bytes, which is 16 MB.
+    let dir = scratch("info-blocks");
+    let disk = dir.join("disk.hdf");
+    let made = run(&[
+        "create",
+        disk.to_str().unwrap(),
+        "--size=16",
+        "--partition=DH0:4",
+        "--partition=DH1:4",
+        "--block-size=2048",
+    ]);
+    assert_eq!(made.2, Some(0), "{}", made.1);
+    let (out, err, code) = run(&["info", disk.to_str().unwrap()]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(out.contains("block 64 + 2048 x 2048 bytes"), "{out}");
+    assert!(out.contains("block 8256 + 2048 x 2048 bytes"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

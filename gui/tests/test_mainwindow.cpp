@@ -185,6 +185,10 @@ private slots:
     void aFileSelectedFirstStillHasItsDisksMap();
     void theMapShowsDamageAndCountsBesideIt();
     void aPartitionedDisksMapShowsItsPartitions();
+    void aPartitionIsShownAndMappedOnItsOwn();
+    void aPartitionsLostFilesAreItsOwnAndGoBack();
+    void thePartitionTableShowsTheDiskWholeAndEditsIt();
+    void entriesMoveAndAPartitionIsWipedInsideIt();
     void eachRowSaysWhatItIs();
     void newDiskIsOfferedAndItsTypesComeFromTheEngine();
     void newDiskMakesAPartitionedHardDisk();
@@ -3863,4 +3867,301 @@ void TestMainWindow::aPartitionedDisksMapShowsItsPartitions() {
         QVERIFY2(text.contains(QString::fromLatin1(region)), qPrintable(text));
     }
     QVERIFY2(text.contains(QStringLiteral("blocks used")), qPrintable(text));
+}
+
+void TestMainWindow::aPartitionIsShownAndMappedOnItsOwn() {
+    // A partition's row shows it as a floppy's row shows the floppy: its
+    // bytes from its own start, mapped in its own blocks. And anything in it
+    // is picked out on that map, where on the whole disk's a block number
+    // names an entry in every partition that has one (BUG-034).
+    QTemporaryDir dir;
+    const QString path = dir.filePath(QStringLiteral("two.hdf"));
+    const AdePartitionSpec specs[2] = {{"DH0", 4, nullptr, nullptr},
+                                       {"DH1", 4, nullptr, nullptr}};
+    QCOMPARE(ade_create_partitioned_blocks(path.toLocal8Bit().constData(), 16, specs, 2, nullptr,
+                                           2048, nullptr),
+             ADE_OK);
+    MainWindow window;
+    window.resize(1200, 700);
+    window.show();
+    window.openImage(path);
+    auto *tree = browser(window);
+    // Alike, so each partition's folder has the same block number.
+    QVERIFY(window.makeFolder(tree->topLevelItem(0)->child(0), QStringLiteral("Box")));
+    QVERIFY(window.makeFolder(tree->topLevelItem(0)->child(1), QStringLiteral("Box")));
+    QTreeWidgetItem *disk = tree->topLevelItem(0);
+    auto *map = window.findChild<MapView *>(QStringLiteral("map"));
+    auto *hex = window.findChild<HexPane *>(QStringLiteral("hex"));
+    QVERIFY(map && hex);
+
+    // The disk's row: the whole disk in its 512-byte blocks, its RDSK first.
+    select(window, disk);
+    QApplication::processEvents();
+    QCOMPARE(map->blockCount(), quint64(16) * 2048);
+    QCOMPARE(map->blockSize(), 512u);
+    QCOMPARE(hex->lineCount(), 16 * 1024 * 1024 / hexview::BytesPerLine);
+    QVERIFY2(hex->lineText(0).contains(QStringLiteral("RDSK")), qPrintable(hex->lineText(0)));
+
+    // DH1's row: DH1 alone, from its boot block, in its 2 KB blocks.
+    select(window, disk->child(1));
+    QApplication::processEvents();
+    QCOMPARE(map->blockCount(), quint64(2048));
+    QCOMPARE(map->blockSize(), 2048u);
+    QCOMPARE(hex->lineCount(), 4 * 1024 * 1024 / hexview::BytesPerLine);
+    QVERIFY2(hex->lineText(0).contains(QStringLiteral("DOS")), qPrintable(hex->lineText(0)));
+    // A cell of its map is one of its blocks: block 1024, its rootblock, is
+    // 2 MB into it.
+    emit map->blockChosen(1024);
+    QApplication::processEvents();
+    QCOMPARE(hex->verticalScrollBar()->value(), 1024 * 2048 / hexview::BytesPerLine);
+
+    // Its folder is picked out once, on its own partition's map.
+    QTreeWidgetItem *box = childNamed(disk->child(1), QStringLiteral("Box"));
+    QVERIFY(box);
+    select(window, box);
+    QApplication::processEvents();
+    QCOMPARE(map->blockCount(), quint64(2048));
+    QCOMPARE(map->highlightedBlocks(), quint64(1));
+
+    // Disk information on a partition is the partition's: its size, its
+    // filesystem — not the partition table read as a bootblock.
+    QAction *info = nullptr;
+    for (QAction *top : window.menuBar()->actions()) {
+        if (!top->text().contains(QStringLiteral("Disk"))) continue;
+        for (QAction *item : top->menu()->actions()) {
+            if (item->text().contains(QStringLiteral("Disk &information"))) info = item;
+        }
+    }
+    QVERIFY(info);
+    QString title;
+    QString text;
+    select(window, disk->child(1));
+    QApplication::processEvents();
+    QTimer::singleShot(0, &window, [&title, &text] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog) return;
+        title = dialog->windowTitle();
+        if (auto *browser = dialog->findChild<QTextBrowser *>()) text = browser->toPlainText();
+        dialog->reject();
+    });
+    info->trigger();
+    QCOMPARE(title, QStringLiteral("Disk information — two.hdf, DH1"));
+    QVERIFY2(text.contains(QStringLiteral("Partition DH1: 4 MB in blocks of 2048 bytes")),
+             qPrintable(text));
+    QVERIFY2(text.contains(QStringLiteral("Formatted as")), qPrintable(text));
+}
+
+void TestMainWindow::aPartitionsLostFilesAreItsOwnAndGoBack() {
+    // Files dropped on a partition and deleted there are that partition's
+    // lost files: Recover lost files on another partition finds none, on
+    // this one finds them, and they go back where they were.
+    QTemporaryDir dir;
+    const QString path = dir.filePath(QStringLiteral("two.hdf"));
+    const AdePartitionSpec specs[2] = {{"DH0", 4, nullptr, nullptr},
+                                       {"DH1", 4, nullptr, nullptr}};
+    QCOMPARE(ade_create_partitioned(path.toLocal8Bit().constData(), 16, specs, 2, "ofs", nullptr),
+             ADE_OK);
+    const QString note = dir.filePath(QStringLiteral("note"));
+    writeFile(note, QByteArray(3000, 'n'));
+
+    MainWindow window;
+    window.setDiscardConfirmation([](const QString &) { return true; });
+    window.setDeleteConfirmation([](const QString &) { return true; });
+    QStringList said;
+    QObject::connect(&window, &MainWindow::errorOccurred, &window,
+                     [&said](const QString &message) { said << message; });
+    window.openImage(path);
+    QAction *recover = nullptr;
+    for (QAction *top : window.menuBar()->actions()) {
+        if (!top->text().contains(QStringLiteral("Disk"))) continue;
+        for (QAction *item : top->menu()->actions()) {
+            if (item->text().contains(QStringLiteral("Recover"))) recover = item;
+        }
+    }
+    QVERIFY(recover);
+    auto *tree = browser(window);
+    QCOMPARE(window.addFiles(tree->topLevelItem(0)->child(1), {note}), 1);
+    QTreeWidgetItem *dropped = childNamed(tree->topLevelItem(0)->child(1), QStringLiteral("note"));
+    QVERIFY2(dropped, "dropped into DH1");
+    QVERIFY(!childNamed(tree->topLevelItem(0)->child(0), QStringLiteral("note")));
+    const quint32 block = dropped->data(0, tree::RoleBlock).toUInt();
+    QVERIFY(window.deleteItem(dropped));
+    QVERIFY(!childNamed(tree->topLevelItem(0)->child(1), QStringLiteral("note")));
+
+    // DH0 has lost nothing, and says so by name.
+    select(window, tree->topLevelItem(0)->child(0));
+    QApplication::processEvents();
+    recover->trigger();
+    QVERIFY2(!said.isEmpty() && said.last().contains(QStringLiteral("two.hdf, DH0")),
+             qPrintable(said.join(QStringLiteral(" | "))));
+
+    // DH1 lists the one file, under its own name.
+    QString title;
+    int rows = -1;
+    select(window, tree->topLevelItem(0)->child(1));
+    QApplication::processEvents();
+    QTimer::singleShot(0, &window, [&title, &rows] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog) return;
+        title = dialog->windowTitle();
+        if (auto *table = dialog->findChild<QTreeWidget *>()) rows = table->topLevelItemCount();
+        dialog->reject();
+    });
+    recover->trigger();
+    QCOMPARE(title, QStringLiteral("Lost files — two.hdf, DH1"));
+    QCOMPARE(rows, 1);
+
+    // And it goes back into DH1.
+    const QString back = window.putBackDeleted(tree->topLevelItem(0)->child(1), {block});
+    QVERIFY2(back.startsWith(QStringLiteral("Put back")), qPrintable(back));
+    QVERIFY(childNamed(tree->topLevelItem(0)->child(1), QStringLiteral("note")));
+    QVERIFY(!childNamed(tree->topLevelItem(0)->child(0), QStringLiteral("note")));
+}
+
+void TestMainWindow::thePartitionTableShowsTheDiskWholeAndEditsIt() {
+    // Disk ▸ Partitions ▸ Partition table…: the disk in order — the table's
+    // own cylinders, each partition, the unused space — and the table's edits
+    // made from its rows.
+    QTemporaryDir dir;
+    const QString path = dir.filePath(QStringLiteral("table.hdf"));
+    const AdePartitionSpec specs[2] = {{"DH0", 4, nullptr, nullptr},
+                                       {"DH1", 4, "ofs", nullptr}};
+    QCOMPARE(ade_create_partitioned(path.toLocal8Bit().constData(), 16, specs, 2, nullptr, nullptr),
+             ADE_OK);
+    MainWindow window;
+    window.setDeleteConfirmation([](const QString &) { return true; });
+    window.openImage(path);
+    auto *tree = browser(window);
+
+    // 32 blocks a cylinder: 16 MB is 1,024 of them, 4 MB 256.
+    const QVector<MainWindow::TableRow> rows = window.partitionTable(tree->topLevelItem(0));
+    QCOMPARE(rows.size(), 4);
+    QCOMPARE(rows[0].partition, MainWindow::TableRow::TableOwn);
+    QCOMPARE(rows[0].cells[3], QStringLiteral("0–1"));
+    QCOMPARE(rows[1].partition, 0);
+    QCOMPARE(rows[1].cells.mid(0, 1), QStringList{QStringLiteral("DH0")});
+    QVERIFY2(rows[1].cells[2].contains(QStringLiteral("FFS")), qPrintable(rows[1].cells[2]));
+    QCOMPARE(rows[1].cells[3], QStringLiteral("2–257"));
+    QCOMPARE(rows[1].cells[4], QStringLiteral("4 MB"));
+    QCOMPARE(rows[1].cells[5], QStringLiteral("8192 × 512"));
+    QCOMPARE(rows[1].cells[6], QStringLiteral("priority 0"));
+    QCOMPARE(rows[2].partition, 1);
+    QVERIFY2(rows[2].cells[2].contains(QStringLiteral("OFS")), qPrintable(rows[2].cells[2]));
+    QCOMPARE(rows[2].cells[3], QStringLiteral("258–513"));
+    QCOMPARE(rows[2].cells[6], QStringLiteral("—"));
+    QCOMPARE(rows[3].partition, MainWindow::TableRow::Unused);
+    QCOMPARE(rows[3].cells[3], QStringLiteral("514–1023"));
+    QCOMPARE(rows[3].cells[4], QStringLiteral("7.97 MB"));
+    // A floppy has none.
+    QVERIFY(window.partitionTable(nullptr).isEmpty());
+
+    // In the dialog: DH1 chosen and deleted from its row, the table drawn
+    // again with its space unused.
+    select(window, tree->topLevelItem(0));
+    QApplication::processEvents();
+    int before = -1;
+    int after = -1;
+    bool renameOffOnUnused = false;
+    QString unused;
+    QString missing;
+    QTimer::singleShot(0, &window, [&] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog) {
+            missing = QStringLiteral("no dialog");
+            return;
+        }
+        auto *table = dialog->findChild<QTreeWidget *>(QStringLiteral("partitionTable"));
+        auto *rename = dialog->findChild<QPushButton *>(QStringLiteral("partitionTable:Rename"));
+        auto *remove = dialog->findChild<QPushButton *>(QStringLiteral("partitionTable:Delete"));
+        if (!table || !rename || !remove) {
+            missing = QStringLiteral("table %1 rename %2 delete %3")
+                          .arg(table != nullptr).arg(rename != nullptr).arg(remove != nullptr);
+            dialog->reject();
+            return;
+        }
+        before = table->topLevelItemCount();
+        const QString shots = qEnvironmentVariable("ADE_GUI_SHOTS");
+        if (!shots.isEmpty()) {
+            table->setCurrentItem(table->topLevelItem(1));
+            dialog->grab().save(shots + QStringLiteral("/partition-table.png"));
+        }
+        table->setCurrentItem(table->topLevelItem(3));
+        renameOffOnUnused = !rename->isEnabled();
+        table->setCurrentItem(table->topLevelItem(2));
+        remove->click();
+        after = table->topLevelItemCount();
+        unused = table->topLevelItem(after - 1)->text(3);
+        dialog->reject();
+    });
+    QAction *open = nullptr;
+    for (QAction *top : window.menuBar()->actions()) {
+        if (!top->text().contains(QStringLiteral("Disk"))) continue;
+        for (QAction *item : top->menu()->actions()) {
+            if (!item->menu()) continue;
+            for (QAction *sub : item->menu()->actions()) {
+                if (sub->text().contains(QStringLiteral("Partition &table"))) open = sub;
+            }
+        }
+    }
+    QVERIFY(open);
+    QVERIFY(open->isEnabled());
+    open->trigger();
+    QVERIFY2(missing.isEmpty(), qPrintable(missing));
+    QCOMPARE(before, 4);
+    QVERIFY2(renameOffOnUnused, "Rename is for a partition, not unused space");
+    QCOMPARE(after, 3);
+    QCOMPARE(unused, QStringLiteral("258–1023"));
+    QCOMPARE(tree->topLevelItem(0)->childCount(), 1);
+}
+
+void TestMainWindow::entriesMoveAndAPartitionIsWipedInsideIt() {
+    // A move by drag stays inside its partition, and one into another
+    // partition is refused with the reason; a wipe asks about that partition
+    // by name and changes only it.
+    QTemporaryDir dir;
+    const QString path = dir.filePath(QStringLiteral("move.hdf"));
+    const AdePartitionSpec specs[2] = {{"DH0", 4, nullptr, nullptr},
+                                       {"DH1", 4, nullptr, nullptr}};
+    QCOMPARE(ade_create_partitioned(path.toLocal8Bit().constData(), 16, specs, 2, nullptr, nullptr),
+             ADE_OK);
+    const QString note = dir.filePath(QStringLiteral("note"));
+    writeFile(note, QByteArray(2000, 'x'));
+    MainWindow window;
+    QStringList errors;
+    QObject::connect(&window, &MainWindow::errorOccurred, &window,
+                     [&errors](const QString &message) { errors << message; });
+    window.openImage(path);
+    auto *tree = browser(window);
+    const auto part = [tree](int i) { return tree->topLevelItem(0)->child(i); };
+    QVERIFY(window.makeFolder(part(1), QStringLiteral("Box")));
+    QCOMPARE(window.addFiles(part(1), {note}), 1);
+    QVERIFY(window.makeFolder(part(0), QStringLiteral("Elsewhere")));
+
+    // Into DH0's folder: refused, and nothing moves.
+    QCOMPARE(window.moveItems(childNamed(part(0), QStringLiteral("Elsewhere")),
+                              {childNamed(part(1), QStringLiteral("note"))}),
+             0);
+    QVERIFY2(!errors.isEmpty() && errors.last().contains(QStringLiteral("another partition")),
+             qPrintable(errors.join(QStringLiteral(" | "))));
+    QVERIFY(childNamed(part(1), QStringLiteral("note")));
+
+    // Into DH1's own folder: moved.
+    QCOMPARE(window.moveItems(childNamed(part(1), QStringLiteral("Box")),
+                              {childNamed(part(1), QStringLiteral("note"))}),
+             1);
+    QVERIFY(!childNamed(part(1), QStringLiteral("note")));
+    QTreeWidgetItem *box = childNamed(part(1), QStringLiteral("Box"));
+    tree->expandItem(box);
+    QVERIFY(childNamed(box, QStringLiteral("note")));
+
+    // A wipe of DH1 asks about DH1, by name.
+    QString asked;
+    window.setWipeConfirmation([&asked](const QString &q) {
+        asked = q;
+        return true;
+    });
+    const QString wiped = window.wipeDisk(part(1), true);
+    QVERIFY2(!wiped.isEmpty(), qPrintable(errors.join(QStringLiteral(" | "))));
+    QVERIFY2(asked.contains(QStringLiteral("move.hdf, DH1")), qPrintable(asked));
+    QVERIFY(childNamed(part(0), QStringLiteral("Elsewhere")));
 }

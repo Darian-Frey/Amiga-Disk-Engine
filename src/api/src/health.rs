@@ -438,10 +438,15 @@ impl Damage {
 pub fn image_damage(image: &crate::Image) -> Vec<(u32, Damage)> {
     let reports = whole_image(image);
     let mut all: Vec<(u32, Damage)> = Vec::new();
-    for (first_block, report) in &reports {
+    for (first_block, per, report) in &reports {
         for (block, damage) in damaged_blocks(report) {
-            if let Ok(on_device) = u32::try_from(first_block.saturating_add(u64::from(block))) {
-                all.push((on_device, damage));
+            // A block of a partition of larger blocks is several of the
+            // device's (BUG-035).
+            let first = first_block.saturating_add(u64::from(block).saturating_mul(*per));
+            for on_device in first..first.saturating_add(*per) {
+                if let Ok(on_device) = u32::try_from(on_device) {
+                    all.push((on_device, damage));
+                }
             }
         }
     }
@@ -449,22 +454,57 @@ pub fn image_damage(image: &crate::Image) -> Vec<(u32, Damage)> {
     all
 }
 
-/// The report on each volume of an open image, and the block it starts at:
-/// the image's own, or every partition's that could be examined.
-fn whole_image(image: &crate::Image) -> Vec<(u64, Health)> {
+/// What [`partition_damage`] finds: each damaged block with its damage, and
+/// the blocks the bitmap covers and marks used when there is a bitmap.
+pub type PartitionDamage = (Vec<(u32, Damage)>, Option<(u64, u64)>);
+
+/// What is wrong with each block of one partition of a device, in its own
+/// numbering — as [`image_damage`] answers for an image — and the blocks its
+/// bitmap covers and marks used: the partition looked at alone, as its map
+/// is ([`crate::layout::Layout::of_partition`]). `wanted` is a drive name or
+/// an index; no damage and no counts when it names no partition whose volume
+/// can be examined.
+#[must_use]
+pub fn partition_damage(image: &crate::Image, wanted: &str) -> PartitionDamage {
+    let bytes = Flat(image.source());
+    let inspection = crate::inspect::inspect_in_place(&bytes);
+    let report = examine_body(inspection, &bytes, Some(wanted), &mut HashSet::new());
+    if report.examined.is_none() {
+        return (Vec::new(), None);
+    }
+    let mut damaged = damaged_blocks(&report);
+    damaged.sort_unstable_by_key(|(block, _)| *block);
+    let counts = report
+        .bitmap
+        .as_ref()
+        .map(|b| (u64::from(b.covered), b.marked_used as u64));
+    (damaged, counts)
+}
+
+/// The report on each volume of an open image, the block it starts at, and
+/// how many of the image's blocks each of its own is: the image's own, or
+/// every partition's that could be examined.
+fn whole_image(image: &crate::Image) -> Vec<(u64, u64, Health)> {
     let bytes = Flat(image.source());
     let inspection = crate::inspect::inspect_in_place(&bytes);
     let report =
         |name: Option<&str>| examine_body(inspection.clone(), &bytes, name, &mut HashSet::new());
     if inspection.partitions.is_empty() {
-        return vec![(0, report(None))];
+        return vec![(0, 1, report(None))];
     }
+    let unit = u64::from(image.geometry().block_size()).max(1);
     inspection
         .partitions
         .iter()
         .enumerate()
-        .map(|(i, part)| (part.first_block, report(Some(&i.to_string()))))
-        .filter(|(_, r)| r.examined.is_some())
+        .map(|(i, part)| {
+            let per = u64::from(part.block_size)
+                .checked_div(unit)
+                .unwrap_or(1)
+                .max(1);
+            (part.first_block, per, report(Some(&i.to_string())))
+        })
+        .filter(|(_, _, r)| r.examined.is_some())
         .collect()
 }
 
@@ -474,7 +514,7 @@ fn whole_image(image: &crate::Image) -> Vec<(u64, Health)> {
 #[must_use]
 pub fn image_block_counts(image: &crate::Image) -> Option<(u64, u64)> {
     let mut counted: Option<(u64, u64)> = None;
-    for (_, report) in whole_image(image) {
+    for (_, _, report) in whole_image(image) {
         if let Some(b) = &report.bitmap {
             let (covered, used) = counted.unwrap_or((0, 0));
             counted = Some((

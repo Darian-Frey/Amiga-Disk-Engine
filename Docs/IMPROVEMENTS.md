@@ -11,6 +11,19 @@ Effort vocabulary: trivial | small | medium | large.
 
 ## Suggested
 
+### IMP-032 A partition that holds no AmigaDOS volume cannot be formatted, from any surface
+**Status:** suggested
+**Effort:** small
+**Found:** 2026-11-29, surveying what the window does on partitions (ROADMAP §Phase 6, The window).
+
+**Where:** [src/api/src/edit.rs](../src/api/src/edit.rs) `Session::format` and `format_as`, which require a volume; the window's `updateEditActions`, which greys Format on such a partition.
+
+**What it does.** A `PFS\0` or `SFS\0` partition, or one never formatted, is refused: `ade format --partition=DH1 [--type=ffs]` says *partition DH1 holds no volume ADE can mount*, and the window offers no Format on its row. The same is true of a floppy ADE cannot mount. Delete partition and Add partition in its cylinders reach the same place, as two steps and with the drive's other fields reset.
+
+**What would be better.** Formatting writes a volume and reads none, so it could be offered wherever the table says a partition is — making an AmigaDOS volume of a partition HDToolBox left empty, or of one another filesystem had, in one step, keeping its table entry but for the dostype.
+
+**Trade-offs.** It is the one edit that would be kept without the health report's before-and-after: there is no *before* to compare. The table's checks and the new volume's own report would have to stand in, as they do for Add partition. And a partition of a filesystem ADE cannot read holds data nothing here can see, so the confirmation must say so plainly.
+
 ## Applied
 
 ### IMP-031 The emulator tests leave every run behind, passed or failed

@@ -58,6 +58,9 @@
 #include <QUrl>
 #include <QVBoxLayout>
 
+static quint32 partitionOf(const QTreeWidgetItem *item);
+static bool isPartitionRow(const QTreeWidgetItem *item);
+
 namespace {
 using namespace tree;
 
@@ -348,7 +351,10 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     m_map = new MapView(this);
     m_map->setObjectName(QStringLiteral("map"));
     connect(m_map, &MapView::blockChosen, this, [this](quint64 block) {
-        goToOffset(block * 512);
+        // Its cells are the mapped area's blocks, and the hex pane shows that
+        // area's bytes from its start only when the two are the same.
+        if (m_diskImage != m_mapImage || m_diskPartition != m_mapPartition) return;
+        goToOffset(block * m_mapBlockSize);
     });
 
     m_mapLegend = new QLabel(this);
@@ -842,6 +848,12 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     // until saved. Changing a partition's filesystem is Format's job, so the
     // table entry and the bootblock cannot disagree.
     auto *partitions = disk->addMenu(QStringLiteral("&Partitions"));
+    m_partitionTable = partitions->addAction(QStringLiteral("Partition &table..."));
+    m_partitionTable->setToolTip(QStringLiteral(
+        "The partitions and unused space of this hard disk in one table, as HDToolBox "
+        "shows them,\nwith every change to the table made from there."));
+    connect(m_partitionTable, &QAction::triggered, this, &MainWindow::showPartitionTable);
+    partitions->addSeparator();
     m_addPartition = partitions->addAction(QStringLiteral("&Add partition..."));
     m_addPartition->setToolTip(QStringLiteral(
         "A new partition in unused space on this hard disk, formatted. Not bootable."));
@@ -883,7 +895,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     connect(m_volumeToDisk, &QAction::triggered, this, &MainWindow::volumeToDiskSelected);
     for (QAction *a : {m_addPartition, m_renamePartition, m_bootPartition, m_growPartition,
                        m_deletePartition, m_importPartition, m_exportPartition,
-                       m_volumeToDisk}) {
+                       m_volumeToDisk, m_partitionTable}) {
         a->setEnabled(false);
     }
 
@@ -1474,7 +1486,7 @@ void MainWindow::markRow(quint32 block) {
     for (QTreeWidgetItemIterator it(m_tree); *it; ++it) {
         if ((*it)->data(0, RoleBlock).toUInt() != block) continue;
         if ((*it)->data(0, RoleImage).toULongLong() != m_diskImage) continue;
-        if ((*it)->data(0, RolePartition).toUInt() != m_diskPartition) continue;
+        if (partitionOf(*it) != m_diskPartition) continue;
         found = *it;
         break;
     }
@@ -1907,7 +1919,11 @@ void MainWindow::recoverLostFiles() {
         return;
     }
 
-    const ade::Image::Carve carve = open->image.carve();
+    // Inside a partition, that partition's lost files; on a hard disk's own
+    // row, every partition's.
+    const quint32 partition = partitionOf(m_selected);
+    const QString where = placeName(*open, partition);
+    const ade::Image::Carve carve = open->image.carve(partition);
     const size_t count = carve.count();
     if (count == 0) {
         // Not an error, and said as a result rather than as a shrug: nothing
@@ -1915,12 +1931,12 @@ void MainWindow::recoverLostFiles() {
         emit errorOccurred(
             QStringLiteral("Nothing is lost on %1 — every block a file header "
                            "claims is reachable from the directory tree.")
-                .arg(open->name));
+                .arg(where));
         return;
     }
 
     QDialog dialog(this);
-    dialog.setWindowTitle(QStringLiteral("Lost files — %1").arg(open->name));
+    dialog.setWindowTitle(QStringLiteral("Lost files — %1").arg(where));
 
     auto *table = new QTreeWidget(&dialog);
     table->setRootIsDecorated(false);
@@ -2077,14 +2093,18 @@ void MainWindow::showSpecs() {
         return;
     }
 
-    QString body = QStringLiteral("<h3>%1</h3>").arg(open->name.toHtmlEscaped());
+    // Inside a partition, that partition: its own boot blocks, filesystem and
+    // files, where the disk's would describe the partition table.
+    const quint32 partition = partitionOf(m_selected);
+    const QString name = placeName(*open, partition);
+    QString body = QStringLiteral("<h3>%1</h3>").arg(name.toHtmlEscaped());
     body += QStringLiteral("<p style='color:gray'>%1</p>").arg(describe(*open).toHtmlEscaped());
 
     // Every claim carries its evidence. A report that says "needs Kickstart
     // 2.0" without saying why is asking to be believed; one that names the
     // library is asking to be checked.
     body += QStringLiteral("<table cellpadding='3'>");
-    for (const auto &[what, because] : open->image.specs()) {
+    for (const auto &[what, because] : open->image.specs(partition)) {
         body += QStringLiteral("<tr><td valign='top'><b>%1</b></td>"
                                "<td valign='top' style='color:gray'>%2</td></tr>")
                     .arg(what.toHtmlEscaped(), because.toHtmlEscaped());
@@ -2104,7 +2124,7 @@ void MainWindow::showSpecs() {
     body += QStringLiteral("</table>");
 
     QDialog dialog(this);
-    dialog.setWindowTitle(QStringLiteral("Disk information — %1").arg(open->name));
+    dialog.setWindowTitle(QStringLiteral("Disk information — %1").arg(name));
     auto *text = new QTextBrowser(&dialog);
     text->setHtml(body);
     text->setOpenExternalLinks(false);
@@ -2307,22 +2327,27 @@ void MainWindow::showWholeDisk(QTreeWidgetItem *item) {
         clearViews();
         return;
     }
-    const quint64 size = open->image.size();
+    // A partition's row shows that partition as a floppy's shows the floppy:
+    // its bytes from its own start, coloured by its own map.
+    const Area area = areaOf(*open, partitionOf(item));
+    const quint64 size = area.size;
     // The hex pane reads the disk as it is scrolled, a screenful at a time
     // (IMP-017), so it shows the whole of it however large. The reader holds
     // the image by pointer: `closeAll` clears the pane before the images go.
-    const auto read = [open](quint64 offset, quint64 length) {
-        const ade::Buffer buffer = open->image.readRange(offset, length);
+    const auto read = [open, area](quint64 offset, quint64 length) {
+        const quint64 left = offset < area.size ? area.size - offset : 0;
+        const ade::Buffer buffer =
+            open->image.readRange(area.offset + offset, std::min(length, left));
         return buffer ? buffer.data() : QByteArray();
     };
 
-    const QVector<HexRegion> regions = open->image.regions();
-    buildMap(*open);
+    const QVector<HexRegion> regions = open->image.regions(area.partition);
+    buildMap(*open, area.partition);
     m_hex->setSource(size, read);
     m_hex->setRegions(regions);
     m_diskRegions = regions;
     m_diskImage = item->data(0, RoleImage).toULongLong();
-    m_diskPartition = item->data(0, RolePartition).toUInt();
+    m_diskPartition = area.partition;
     m_topLine = -1;
     if (m_follow) m_follow->start();
     // The text pane is filled when its tab is showing, not before (IMP-009):
@@ -2394,7 +2419,7 @@ void MainWindow::showEntry(QTreeWidgetItem *item) {
     // entry points at, which on a damaged disk is where the interesting part
     // is. Each of those is tinted, so the structure of the disk is visible
     // rather than having to be counted out in offsets.
-    if (item && !item->data(0, RoleBlock).isValid()) {
+    if (item && (!item->data(0, RoleBlock).isValid() || isPartitionRow(item))) {
         showWholeDisk(item);
         return;
     }
@@ -2455,17 +2480,44 @@ void MainWindow::showEntry(QTreeWidgetItem *item) {
 
 void MainWindow::mapDiskOf(QTreeWidgetItem *item) {
     const Open *open = imageFor(item);
-    if (open && open->index != m_mapImage) buildMap(*open);
+    const quint32 partition = partitionOf(item);
+    if (open && (open->index != m_mapImage || partition != m_mapPartition)) {
+        buildMap(*open, partition);
+    }
 }
 
-void MainWindow::buildMap(const Open &open) {
-    const QVector<HexRegion> regions = open.image.regions();
-    m_map->setMap(regions, open.image.size() / 512, 512);
+MainWindow::Area MainWindow::areaOf(const Open &open, quint32 partition) {
+    Area whole{ADE_WHOLE_IMAGE, 0, open.image.size(), 512};
+    if (partition == ADE_WHOLE_IMAGE) return whole;
+    const ade::Partitions table = open.image.partitions();
+    AdePartition p{};
+    if (!table || !table.at(partition, &p) || p.block_size == 0) return whole;
+    return {partition, quint64(p.first_block) * 512, quint64(p.blocks) * 512, p.block_size};
+}
+
+QString MainWindow::placeName(const Open &open, quint32 partition) {
+    if (partition == ADE_WHOLE_IMAGE) return open.name;
+    const ade::Partitions table = open.image.partitions();
+    AdePartition p{};
+    if (!table || !table.at(partition, &p)) return open.name;
+    return QStringLiteral("%1, %2").arg(open.name, ade::latin1(p.name));
+}
+
+void MainWindow::buildMap(const Open &open, quint32 partition) {
+    // Anything inside a partition is mapped on that partition alone, in its
+    // own blocks: its entries are numbered there, so a file picked out on it
+    // is that file, where on the whole disk's map a block number names an
+    // entry in each partition that has one (BUG-034).
+    const Area area = areaOf(open, partition);
+    const QVector<HexRegion> regions = open.image.regions(area.partition);
+    m_map->setMap(regions, area.size / area.blockSize, area.blockSize);
     // What the health report finds wrong, block by block, over the regions.
-    const ade::DiskDamage damage = open.image.damage();
+    const ade::DiskDamage damage = open.image.damage(area.partition);
     m_map->setDamage(damage.blocks);
     showMapLegend(regions, damage);
     m_mapImage = open.index;
+    m_mapPartition = area.partition;
+    m_mapBlockSize = area.blockSize;
 }
 
 void MainWindow::extractSelected() {
@@ -2888,15 +2940,16 @@ QString MainWindow::repairDisk(QTreeWidgetItem *item) {
     if (!partitionFor(item, *open, QStringLiteral("a repair"), &partition)) return {};
     const ade::EditResult r = open->image.repair(partition, false);
     m_lastEdited = open->index;
+    const QString where = placeName(*open, partition);
     if (!r.ok()) {
-        emit errorOccurred(QStringLiteral("Could not repair %1: %2").arg(open->name, r.message));
+        emit errorOccurred(QStringLiteral("Could not repair %1: %2").arg(where, r.message));
         return {};
     }
     reloadImage(*open);
     if (open->image.isModified()) {
-        statusBar()->showMessage(QStringLiteral("Repaired %1 — not saved yet").arg(open->name));
+        statusBar()->showMessage(QStringLiteral("Repaired %1 — not saved yet").arg(where));
     }
-    emit reported(QStringLiteral("Repair — %1").arg(open->name), r.message);
+    emit reported(QStringLiteral("Repair — %1").arg(where), r.message);
     return r.message;
 }
 
@@ -3011,17 +3064,18 @@ QString MainWindow::wipeDisk(QTreeWidgetItem *item, bool freeBlocks) {
                                       "that reads blocks directly may keep data in blocks its "
                                       "bitmap calls free, and would lose it.\n\nUndo brings "
                                       "it back until you save the disk.")
-                           .arg(open->name))) {
+                           .arg(placeName(*open, partition)))) {
         return {};
     }
     const ade::EditResult r = open->image.wipe(partition, true, freeBlocks);
     m_lastEdited = open->index;
+    const QString where = placeName(*open, partition);
     if (!r.ok()) {
-        emit errorOccurred(QStringLiteral("Could not wipe %1: %2").arg(open->name, r.message));
+        emit errorOccurred(QStringLiteral("Could not wipe %1: %2").arg(where, r.message));
         return {};
     }
     reloadImage(*open);
-    emit reported(QStringLiteral("Wipe — %1").arg(open->name), r.message);
+    emit reported(QStringLiteral("Wipe — %1").arg(where), r.message);
     return r.message;
 }
 
@@ -3029,7 +3083,7 @@ void MainWindow::formatSelected() {
     Open *open = imageFor(m_selected);
     if (!open) return;
     QDialog dialog(this);
-    dialog.setWindowTitle(QStringLiteral("Format %1").arg(open->name));
+    dialog.setWindowTitle(QStringLiteral("Format %1").arg(placeName(*open, partitionOf(m_selected))));
     auto *said = new QLabel(QStringLiteral("Everything on it leaves its folders; Undo brings it "
                                            "back until you save."),
                             &dialog);
@@ -3376,6 +3430,211 @@ void MainWindow::bootPartitionSelected() {
 
 void MainWindow::deletePartitionSelected() { deletePartition(m_selected); }
 
+namespace {
+// A size for a person: megabytes on a hard disk, a decimal place only where
+// it says something.
+QString sizeText(quint64 bytes) {
+    const double mb = double(bytes) / (1024.0 * 1024.0);
+    if (mb >= 1024.0) return QStringLiteral("%1 GB").arg(mb / 1024.0, 0, 'f', 1);
+    if (bytes % (1024 * 1024) == 0) return QStringLiteral("%1 MB").arg(bytes / (1024 * 1024));
+    if (mb >= 10.0) return QStringLiteral("%1 MB").arg(mb, 0, 'f', 1);
+    if (mb >= 1.0) return QStringLiteral("%1 MB").arg(mb, 0, 'f', 2);
+    return QStringLiteral("%1 KB").arg(bytes / 1024);
+}
+}  // namespace
+
+QVector<MainWindow::TableRow> MainWindow::partitionTable(const QTreeWidgetItem *item) const {
+    QVector<TableRow> rows;
+    const Open *open = imageFor(item);
+    if (!open) return rows;
+    const ade::Partitions table = open->image.partitions();
+    AdeTableShape shape{};
+    if (!table || !table.shape(&shape) || shape.cylinder_blocks == 0) return rows;
+    const quint64 per = shape.cylinder_blocks;
+
+    struct Span {
+        quint64 first;
+        quint64 blocks;
+        TableRow row;
+    };
+    QVector<Span> spans;
+    // The cylinders before the first a partition may use are the table's.
+    if (shape.low_cylinder > 0) {
+        const quint64 blocks = quint64(shape.low_cylinder) * per;
+        spans.append({0, blocks,
+                      {TableRow::TableOwn,
+                       {QStringLiteral("(partition table)"), {}, {},
+                        QStringLiteral("0–%1").arg(shape.low_cylinder - 1),
+                        sizeText(blocks * 512), {}, {}}}});
+    }
+    for (size_t i = 0; i < table.count(); ++i) {
+        AdePartition p{};
+        AdePartitionPlace place{};
+        if (!table.at(i, &p) || !table.place(i, &place)) continue;
+        const quint64 own = p.block_size ? quint64(p.blocks) * 512 / p.block_size : p.blocks;
+        TableRow row{int(i),
+                     {ade::latin1(p.name),
+                      p.mounts ? ade::latin1(p.volume_name) : QStringLiteral("no AmigaDOS volume"),
+                      QString::fromUtf8(reinterpret_cast<const char *>(place.filesystem.data),
+                                        qsizetype(place.filesystem.len)),
+                      QStringLiteral("%1–%2").arg(place.low_cylinder).arg(place.high_cylinder),
+                      sizeText(quint64(p.blocks) * 512),
+                      QStringLiteral("%1 × %2").arg(own).arg(p.block_size),
+                      p.bootable ? QStringLiteral("priority %1").arg(place.boot_priority)
+                                 : QStringLiteral("—")}};
+        spans.append({p.first_block, p.blocks, row});
+    }
+    std::sort(spans.begin(), spans.end(),
+              [](const Span &a, const Span &b) { return a.first < b.first; });
+
+    // Unused space: what lies between them within the cylinders partitions
+    // may use and the disk itself, in the disk's cylinders.
+    const quint64 start = quint64(shape.low_cylinder) * per;
+    const quint64 end = std::min<quint64>((quint64(shape.high_cylinder) + 1) * per, shape.blocks);
+    QVector<Span> all;
+    quint64 at = start;
+    const auto unused = [&all, per](quint64 from, quint64 to) {
+        if (to <= from) return;
+        const quint64 first = (from + per - 1) / per;
+        const quint64 last = to / per;  // exclusive, in whole cylinders
+        const QString cylinders = last > first
+                                      ? QStringLiteral("%1–%2").arg(first).arg(last - 1)
+                                      : QStringLiteral("part of %1").arg(from / per);
+        all.append({from, to - from,
+                    {TableRow::Unused,
+                     {QStringLiteral("(unused)"), {}, {}, cylinders, sizeText((to - from) * 512),
+                      {}, {}}}});
+    };
+    for (const Span &span : spans) {
+        if (span.row.partition >= 0) {
+            unused(at, std::min(span.first, end));
+            at = std::max(at, span.first + span.blocks);
+        }
+        all.append(span);
+    }
+    unused(at, end);
+    std::stable_sort(all.begin(), all.end(),
+                     [](const Span &a, const Span &b) { return a.first < b.first; });
+    for (const Span &span : all) rows.append(span.row);
+    return rows;
+}
+
+QTreeWidgetItem *MainWindow::rowFor(qulonglong image, quint32 index) const {
+    for (int i = 0; i < m_tree->topLevelItemCount(); ++i) {
+        QTreeWidgetItem *disk = m_tree->topLevelItem(i);
+        if (disk->data(0, RoleImage).toULongLong() != image) continue;
+        if (index == ADE_WHOLE_IMAGE) return disk;
+        for (int c = 0; c < disk->childCount(); ++c) {
+            QTreeWidgetItem *row = disk->child(c);
+            if (isPartitionRow(row) && partitionOf(row) == index) return row;
+        }
+        return nullptr;
+    }
+    return nullptr;
+}
+
+void MainWindow::showPartitionTable() {
+    const Open *open = imageFor(m_selected);
+    if (!open || !open->image.partitions()) {
+        emit errorOccurred(QStringLiteral("Choose a partitioned hard disk first."));
+        return;
+    }
+    const qulonglong image = open->index;
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(QStringLiteral("Partition table — %1").arg(open->name));
+    auto *table = new QTreeWidget(&dialog);
+    table->setObjectName(QStringLiteral("partitionTable"));
+    table->setRootIsDecorated(false);
+    table->setUniformRowHeights(true);
+    table->setSelectionMode(QAbstractItemView::SingleSelection);
+    table->setHeaderLabels({QStringLiteral("Drive"), QStringLiteral("Volume"),
+                            QStringLiteral("Filesystem"), QStringLiteral("Cylinders"),
+                            QStringLiteral("Size"), QStringLiteral("Blocks"),
+                            QStringLiteral("Boot")});
+
+    // Every change is the menu's own, on the row chosen here: the table is a
+    // way of seeing the disk whole, not a second set of edits.
+    struct Button {
+        const char *label;
+        void (MainWindow::*slot)();
+        bool onPartition;
+    };
+    const Button kinds[] = {
+        {"&Add...", &MainWindow::addPartitionSelected, false},
+        {"&Rename...", &MainWindow::renamePartitionSelected, true},
+        {"&Boot priority...", &MainWindow::bootPartitionSelected, true},
+        {"&Grow...", &MainWindow::growPartitionSelected, true},
+        {"&Format...", &MainWindow::formatSelected, true},
+        {"&Delete...", &MainWindow::deletePartitionSelected, true},
+        {"&Save as hardfile...", &MainWindow::exportPartitionSelected, true},
+    };
+    auto *side = new QVBoxLayout;
+    QVector<QPair<QPushButton *, bool>> buttons;
+    for (const Button &kind : kinds) {
+        auto *button = new QPushButton(QString::fromUtf8(kind.label), &dialog);
+        button->setObjectName(QStringLiteral("partitionTable:%1")
+                                  .arg(QString::fromUtf8(kind.label).remove(u'&').remove(
+                                      QStringLiteral("..."))));
+        side->addWidget(button);
+        buttons.append({button, kind.onPartition});
+    }
+    side->addStretch();
+
+    const auto chosen = [table]() -> int {
+        const QTreeWidgetItem *row = table->currentItem();
+        return row ? row->data(0, Qt::UserRole).toInt() : TableRow::Unused;
+    };
+    const auto enable = [&buttons, chosen] {
+        const bool partition = chosen() >= 0;
+        for (const auto &[button, onPartition] : buttons) {
+            button->setEnabled(!onPartition || partition);
+        }
+    };
+    const auto fill = [this, table, image, chosen, enable] {
+        const int keep = chosen();
+        table->clear();
+        const QTreeWidgetItem *disk = rowFor(image, ADE_WHOLE_IMAGE);
+        for (const TableRow &row : partitionTable(disk)) {
+            auto *item = new QTreeWidgetItem(table, row.cells);
+            item->setData(0, Qt::UserRole, row.partition);
+            if (row.partition < 0) {
+                QFont quiet = item->font(0);
+                quiet.setItalic(true);
+                for (int c = 0; c < row.cells.size(); ++c) item->setFont(c, quiet);
+            }
+            if (row.partition >= 0 && row.partition == keep) table->setCurrentItem(item);
+        }
+        for (int c = 0; c < table->columnCount(); ++c) table->resizeColumnToContents(c);
+        enable();
+    };
+    connect(table, &QTreeWidget::currentItemChanged, &dialog, [enable] { enable(); });
+    for (int i = 0; i < buttons.size(); ++i) {
+        const auto slot = kinds[i].slot;
+        connect(buttons[i].first, &QPushButton::clicked, &dialog, [this, image, chosen, fill, slot] {
+            const int partition = chosen();
+            QTreeWidgetItem *row =
+                rowFor(image, partition >= 0 ? quint32(partition) : ADE_WHOLE_IMAGE);
+            if (!row) return;
+            m_tree->setCurrentItem(row, 0, QItemSelectionModel::ClearAndSelect);
+            (this->*slot)();
+            fill();
+        });
+    }
+
+    auto *close = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+    connect(close, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    auto *body = new QHBoxLayout;
+    body->addWidget(table, 1);
+    body->addLayout(side);
+    auto *layout = new QVBoxLayout(&dialog);
+    layout->addLayout(body);
+    layout->addWidget(close);
+    fill();
+    dialog.resize(820, 360);
+    dialog.exec();
+}
+
 void MainWindow::growPartitionSelected() {
     Open *open = imageFor(m_selected);
     quint32 index = 0;
@@ -3624,8 +3883,9 @@ void MainWindow::reloadImage(Open &open) {
             }
         }
     }
-    // An edit moves blocks: a map of this disk is drawn again.
-    if (m_mapImage == open.index) buildMap(open);
+    // An edit moves blocks: a map of this disk is drawn again — of the
+    // partition it showed, if that partition is still there.
+    if (m_mapImage == open.index) buildMap(open, m_mapPartition);
     showSummary();
     updateEditActions();
 }
@@ -3650,6 +3910,7 @@ void MainWindow::updateEditActions() {
                         open->image.partitions();
     const bool onPartition = device && partitionOf(m_selected) != ADE_WHOLE_IMAGE;
     if (m_addPartition) m_addPartition->setEnabled(device);
+    if (m_partitionTable) m_partitionTable->setEnabled(device);
     if (m_importPartition) m_importPartition->setEnabled(device);
     if (m_volumeToDisk) m_volumeToDisk->setEnabled(plain && !open->image.partitions());
     for (QAction *a : {m_renamePartition, m_bootPartition, m_growPartition, m_deletePartition,

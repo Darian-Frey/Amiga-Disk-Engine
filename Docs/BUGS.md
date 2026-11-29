@@ -10,7 +10,59 @@ Severity vocabulary: low | medium | high.
 
 ## Open
 
+### BUG-033 `ade create --help` makes a blank floppy called `--help`
+**Severity:** low
+**Status:** open
+**Found:** 2026-11-29, measuring Scale: a disk named `--help` was left in the repository root.
+**Where:** [cli/src/main.rs](../cli/src/main.rs), argument parsing; every command but `ade --help` itself.
+
+**What is wrong.** No command knows `--help` or `-h`. `ade create --help` and `ade create -h` take it as the output path and write an 880 KB blank disk of that name, exit 0. The reading commands take it as the image: `ade ls --help` and `ade info --help` say *--help: No such file or directory* and exit 3, and `ade put --help` exits 2 with its usage. Only a bare `ade --help` prints help.
+
+**What it costs.** A file the person did not ask for, named so that `rm --help` will not remove it, in whatever folder they were in. Nothing is overwritten: `create` refuses a path that exists.
+
+**Correct behaviour.** `--help` and `-h` after any command print that command's usage and exit 0, and are never taken as a path; a path that begins with `-` is given as `./-name`, or after `--`.
+
 ## Fixed
+
+### BUG-036 `ade info` gives a partition of larger blocks four, eight or sixteen times its size
+**Severity:** low
+**Status:** fixed
+**Found:** 2026-11-29, checking BUG-035. **Fixed** the same day.
+**Where:** [cli/src/main.rs](../cli/src/main.rs), the partition lines of `info`.
+
+**What is wrong.** Each partition is printed as `block F + N x B bytes`, where `N` is its length in the device's 512-byte blocks and `B` its filesystem's block size. For 512-byte blocks the two agree. A 4 MB partition of 2 KB blocks prints `block 64 + 8192 x 2048 bytes`, which is 16 MB; it holds 2,048 of them. The window's partition rows did the same until C-005's window change. `--format=json` is right: `blocks` is documented as device blocks.
+
+**Correct behaviour.** Print the partition's own blocks beside its own block size.
+
+**The fix.** Each partition's line prints its own blocks — `block 64 + 2048 x 2048 bytes` for that 4 MB partition. Checked by `cli/tests/create.rs`.
+
+### BUG-035 The whole-disk Map and damage place a partition of larger blocks as if its blocks were 512 bytes
+**Severity:** medium
+**Status:** fixed
+**Found:** 2026-11-29, surveying what the window does on partitions. **Fixed** the same day.
+**Where:** [src/api/src/layout.rs](../src/api/src/layout.rs) `attribute_area`, [src/api/src/health.rs](../src/api/src/health.rs) `image_damage`.
+
+**What is wrong.** A device's map is in its 512-byte blocks, and each partition's structures are entered at the partition's first block plus their own block number — unscaled. On a partition of 2 KB blocks starting at device block 64, the rootblock at its block 1024 is mapped at 1088 where it is at 4160, its two reserved blocks colour two device blocks of the eight they span, and every file is drawn a quarter of the way into the partition and a quarter of its size. `image_damage` adds damaged blocks the same way. `ade layout` without `--partition`, and the window's Map and its damage, show it so; `ade layout --partition` maps the partition alone in its own blocks, and is right.
+
+**What it costs.** On such a disk the Map is wrong about where everything is: a block it calls a file's holds something else, and the damage drawn is on blocks that are not damaged. C-005 (2026-11-28) made these partitions; they were read before then only when made elsewhere.
+
+**Correct behaviour.** Place a partition's block `b` at device block `first + b × (block size / 512)`, covering that many device blocks.
+
+**The fix.** Each block of a partition is entered at `first + b × (block size / 512)` and covers that many of the device's blocks, in the map and in its damage; carving the whole disk, which reads the same map to tell lost from live, scales its lookups the same way; and `find`, which names a match's file from it, names it on such a partition — checked by hand, a match in a file of a 2 KB-block partition named `DH1:note.txt`. Checked by `src/api/tests/larger_blocks.rs`, which requires the whole disk's map to say of every device block what each partition's own map says of the block holding it, damage to cover all of a damaged block's device blocks, and carving to find exactly a file deleted from a partition of 4 KB blocks; each half fails with its scaling removed.
+
+### BUG-034 On a partitioned disk, selecting a file highlights files in other partitions on the Map
+**Severity:** low
+**Status:** fixed
+**Found:** 2026-11-29, surveying what the window does on partitions (ROADMAP §Phase 6, The window). **Fixed** the same day.
+**Where:** [gui/src/MapView.cpp](../gui/src/MapView.cpp) `highlightOwner`, [gui/src/MainWindow.cpp](../gui/src/MainWindow.cpp) where a selection sets it; `AdeSpan.owner_block` in [bridge/include/ade.h](../bridge/include/ade.h).
+
+**What is wrong.** The Map picks a selected file's blocks out by matching each span's `owner_block` with the entry's block. On a partitioned disk the map covers every partition, and `owner_block` is numbered within the owner's own partition, with nothing to say which. Every span in any partition whose owner has that block number is highlighted. Two partitions formatted alike put their roots, and often their first entries, at the same numbers.
+
+**What it costs.** The Map shows a file living in two partitions at once, which is the one thing it exists to show correctly — where a file is.
+
+**Correct behaviour.** Highlight only the spans inside the selected entry's partition.
+
+**The fix.** Anything selected inside a partition is shown on that partition's own map, in its own blocks and numbering (`ade_layout_open` and `ade_image_damage` now take a partition index), so a block number names one entry. The disk's own row keeps the whole disk's map. Checked by `aPartitionIsShownAndMappedOnItsOwn`: two partitions formatted alike, a folder in each at the same block, and the one selected is picked out once.
 
 ### BUG-032 Growing an empty volume leaves its old rootblock and bitmap in free blocks, and the health report then calls them a game's data
 **Severity:** low

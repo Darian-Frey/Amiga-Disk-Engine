@@ -15,7 +15,9 @@
     clippy::arithmetic_side_effects,
     clippy::panic,
     clippy::manual_assert_eq,
-    reason = "test scaffolding; contents are compared with assert!, since assert_eq! would \\
+    clippy::cast_possible_truncation,
+    clippy::needless_range_loop,
+    reason = "test scaffolding; block numbers are small, a device block is indexed by number; contents are compared with assert!, since assert_eq! would \\
               print megabytes"
 )]
 
@@ -266,4 +268,115 @@ fn a_partition_whose_geometry_counts_in_its_own_blocks_grows() {
         Some(&b"before growing"[..])
     );
     assert_eq!(faults(&s.bytes(), "DH0"), Vec::<String>::new());
+}
+
+/// What the map says of each of its blocks: region and owner.
+fn per_block(map: &ade_core::layout::Layout) -> Vec<(ade_core::layout::Region, Option<String>)> {
+    let mut out = Vec::new();
+    for span in &map.spans {
+        for _ in 0..span.blocks {
+            out.push((span.region, span.owner.clone()));
+        }
+    }
+    out
+}
+
+#[test]
+fn the_whole_disks_map_places_a_partitions_larger_blocks_where_they_are() {
+    // BUG-035: a device is mapped in its 512-byte blocks, and a partition's
+    // block of 2 or 4 KB is four or eight of them, at its place on the
+    // device. Each partition mapped alone, in its own blocks, says what each
+    // is; the whole disk's map must say the same of every device block.
+    let bytes = disk(
+        24,
+        &[
+            spec("DH0", 4, "ffs"),
+            spec("DH1", 4, "ofs"),
+            spec("DH2", 4, "ffs"),
+        ],
+        512,
+    );
+    let mut s = Session::from_bytes(bytes).unwrap();
+    s.set_clock(Some(WHEN));
+    for (name, size) in [("DH3", 2048u32), ("DH4", 4096)] {
+        s.add_partition_with(
+            name,
+            PartitionSize::Megabytes(4),
+            Dostype::from_raw(0x444F_5301).unwrap(),
+            None,
+            size,
+        )
+        .unwrap();
+    }
+    for name in ["DH0", "DH3", "DH4"] {
+        s.select_partition(name).unwrap();
+        let dir = s.make_dir(s.root(), b"Box").unwrap();
+        s.add_file(dir, b"data", &vec![0x5A; 30_000]).unwrap();
+    }
+    let image = Image::from_bytes(s.bytes().to_vec()).unwrap();
+    let whole = per_block(&ade_core::layout::Layout::of(&image));
+    let parts = inspect_bytes(s.bytes().to_vec()).partitions;
+    for p in &parts {
+        let alone = per_block(&ade_core::layout::Layout::of_partition(&image, &p.name).unwrap());
+        let per = (p.block_size / 512) as usize;
+        let first = p.first_block as usize;
+        for (b, (region, owner)) in alone.iter().enumerate() {
+            let named = owner.as_ref().map(|o| format!("{}:{o}", p.name));
+            for d in first + b * per..first + (b + 1) * per {
+                assert_eq!(
+                    whole[d],
+                    (*region, named.clone()),
+                    "{}: its block {b} is device block {d}",
+                    p.name
+                );
+            }
+        }
+    }
+
+    // Carving the whole disk reads the same map: nothing live is lost, and a
+    // file deleted in a partition of 4 KB blocks is found there.
+    assert!(
+        ade_core::carve::carve(&image).is_empty(),
+        "{:?}",
+        ade_core::carve::carve(&image)
+    );
+    {
+        let mut gone = Session::from_bytes(s.bytes().to_vec()).unwrap();
+        gone.set_clock(Some(WHEN));
+        gone.select_partition("DH4").unwrap();
+        let file = gone.entry("Box/data").unwrap();
+        gone.delete(file).unwrap();
+        let found = ade_core::carve::carve(&Image::from_bytes(gone.bytes().to_vec()).unwrap());
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(
+            (found[0].partition.as_deref(), found[0].block),
+            (Some("DH4"), file)
+        );
+    }
+
+    // And damage is drawn on every device block of the block it is in.
+    let p = parts.iter().find(|p| p.name == "DH4").unwrap();
+    let header = ade_core::layout::Layout::of_partition(&image, "DH4")
+        .unwrap()
+        .spans
+        .iter()
+        .find(|s| s.owner.as_deref() == Some("Box/data"))
+        .and_then(|s| s.owner_block)
+        .unwrap() as usize;
+    let mut broken = s.bytes().to_vec();
+    let at = p.first_block as usize * 512 + header * 4096;
+    broken[at + 20] ^= 0xFF; // the file header's checksum
+    let damaged = ade_core::image_damage(&Image::from_bytes(broken).unwrap());
+    let blocks: Vec<u32> = damaged.iter().map(|(b, _)| *b).collect();
+    let first = (p.first_block as usize + header * 8) as u32;
+    for d in first..first + 8 {
+        assert!(
+            blocks.contains(&d),
+            "device block {d} of the header: {blocks:?}"
+        );
+    }
+    assert!(
+        !blocks.contains(&(p.first_block as u32 + header as u32)),
+        "not where it is not"
+    );
 }

@@ -243,10 +243,13 @@ pub(crate) fn attribute(image: &crate::Image) -> (BTreeMap<u64, Owned>, bool) {
     }
     // Then each place a volume can be — the image itself, or every partition
     // of a device, which has no volume of its own (BUG-027). Mapped at its
-    // place on the image, its owners named with the partition.
+    // place on the image, in the image's blocks — a partition of 2 KB blocks
+    // covers four of a device's for each of its own (BUG-035) — its owners
+    // named with the partition.
+    let unit = image.geometry().block_size();
     let mut mounted = false;
     for area in image.areas() {
-        mounted |= attribute_area(&area, area.first_block, true, &mut out);
+        mounted |= attribute_area(&area, (area.first_block, unit), true, &mut out);
     }
     (out, mounted)
 }
@@ -260,7 +263,7 @@ pub(crate) fn attribute_source(source: &dyn ade_block::BlockSource) -> BTreeMap<
         first_block: 0,
     };
     let mut out = BTreeMap::new();
-    attribute_area(&area, 0, false, &mut out);
+    attribute_area(&area, (0, source.geometry().block_size()), false, &mut out);
     out
 }
 
@@ -275,24 +278,37 @@ pub(crate) fn attribute_partition<'a>(
     wanted: &str,
 ) -> Result<(BTreeMap<u64, Owned>, bool, crate::inspect::Area<'a>), String> {
     let area = image.area(wanted)?;
+    let unit = area.source.get().geometry().block_size();
     let mut out = BTreeMap::new();
-    let mounted = attribute_area(&area, 0, false, &mut out);
+    let mounted = attribute_area(&area, (0, unit), false, &mut out);
     Ok((out, mounted, area))
 }
 
 /// What each block of one [`Area`](crate::inspect::Area) is, entered in
-/// `out` from block `offset` — its place on the image, or 0 to map it alone
-/// — with owners named with the partition when `prefixed`. Whether its
-/// volume mounted.
+/// `out` in blocks of `unit` bytes from block `offset` — its place on the
+/// image, or 0 to map it alone — with owners named with the partition when
+/// `prefixed`. Whether its volume mounted.
+///
+/// The map's blocks need not be the volume's: a device is mapped in 512-byte
+/// blocks, and each block of a partition of 2 KB blocks is four of them.
 fn attribute_area(
     area: &crate::inspect::Area<'_>,
-    offset: u64,
+    (offset, unit): (u64, u32),
     prefixed: bool,
     out: &mut BTreeMap<u64, Owned>,
 ) -> bool {
     let source = area.source.get();
     let geometry = source.geometry();
-    let at = |block: u64| offset.saturating_add(block);
+    let per = u64::from(geometry.block_size())
+        .checked_div(u64::from(unit))
+        .unwrap_or(1)
+        .max(1);
+    let put = |out: &mut BTreeMap<u64, Owned>, block: u64, what: Owned| {
+        let first = offset.saturating_add(block.saturating_mul(per));
+        for b in first..first.saturating_add(per) {
+            out.insert(b, what.clone());
+        }
+    };
     let named = |path: &str| match (&area.partition, prefixed) {
         (Some(p), true) => format!("{p}:{path}"),
         _ => path.to_owned(),
@@ -305,7 +321,7 @@ fn attribute_area(
     // least useful on the search it is best at. A partition has its own boot
     // blocks at its start, as a floppy has.
     for block in 0..u64::from(geometry.reserved()) {
-        out.insert(at(block), (Region::Bootblock, None, None));
+        put(out, block, (Region::Bootblock, None, None));
     }
 
     let Ok(volume) = ade_filesystem::volume::Volume::mount(source) else {
@@ -315,15 +331,16 @@ fn attribute_area(
     // Then the rest of the structure, so a file can never be shadowed by one:
     // if a file's data really does sit in a reserved block the volume is
     // damaged, and the file is the more informative answer.
-    out.insert(
-        at(u64::from(volume.root())),
+    put(
+        out,
+        u64::from(volume.root()),
         (Region::Rootblock, None, None),
     );
     if let Ok(bitmap) =
         ade_filesystem::bitmap::Bitmap::read(source, volume.geometry(), volume.rootblock())
     {
         for &block in bitmap.blocks.iter().chain(&bitmap.extensions) {
-            out.insert(at(u64::from(block)), (Region::Bitmap, None, None));
+            put(out, u64::from(block), (Region::Bitmap, None, None));
         }
     }
 
@@ -334,8 +351,9 @@ fn attribute_area(
         // A directory has no data blocks, but its header is where its name
         // lives — a search for a directory name should say which one.
         if entry.kind.is_directory() {
-            out.insert(
-                at(u64::from(entry.block)),
+            put(
+                out,
+                u64::from(entry.block),
                 (Region::Directory, Some(named(path)), Some(entry.block)),
             );
             continue;
@@ -346,16 +364,18 @@ fn attribute_area(
         // The header block belongs to the file too: a search matching a
         // filename in its own header should say so rather than report an
         // unowned block.
-        out.insert(
-            at(u64::from(entry.block)),
+        put(
+            out,
+            u64::from(entry.block),
             (Region::File, Some(named(path)), Some(entry.block)),
         );
         let Ok(blocks) = volume.file_blocks(entry) else {
             continue;
         };
         for block in blocks {
-            out.insert(
-                at(u64::from(block)),
+            put(
+                out,
+                u64::from(block),
                 (Region::File, Some(named(path)), Some(entry.block)),
             );
         }

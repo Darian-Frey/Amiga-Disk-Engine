@@ -326,11 +326,19 @@ fn find_scan_layout_and_carve_answer_for_the_partition_named() {
     let (code, _, err) = run_at("scan-p", &["scan", "@", "--partition=DH0"]);
     assert_eq!(code, 0, "{err}");
 
+    // A partition's own facts: where it is, whether it boots, its filesystem.
+    let (code, out, err) = run_at("specs-p", &["specs", "@", "--partition=DH1"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("Partition DH1:"), "{out}");
+    assert!(out.contains("Formatted as"), "{out}");
+    assert!(!out.contains("no standard floppy"), "{out}");
+
     for command in [
         vec!["find", "@", "x", "--partition=DH9"],
         vec!["scan", "@", "--partition=DH9"],
         vec!["layout", "@", "--partition=DH9"],
         vec!["carve", "@", "--partition=DH9"],
+        vec!["specs", "@", "--partition=DH9"],
     ] {
         let (code, _, err) = run_at("absent", &command);
         assert_eq!(code, 2, "{command:?}: {err}");
@@ -344,7 +352,6 @@ fn find_scan_layout_and_carve_answer_for_the_partition_named() {
 #[test]
 fn a_command_that_cannot_honour_partition_refuses_it() {
     for (command, why) in [
-        (vec!["specs", "@", "--partition=DH0"], "as a whole"),
         (vec!["info", "@", "--partition=DH0"], "as a whole"),
         (vec!["batch", "@", "--partition=DH0"], "takes no partition"),
     ] {
