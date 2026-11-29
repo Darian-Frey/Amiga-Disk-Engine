@@ -167,20 +167,115 @@ const CRC32_TABLE: [u32; 256] = {
 /// stands; the evidence given for it was wrong.)*
 #[must_use]
 pub fn crc32(data: &[u8]) -> u32 {
-    let mut crc: u32 = 0xFFFF_FFFF;
-    for &byte in data {
-        // Taking the low byte is the algorithm, not a lossy conversion.
-        let index = usize::try_from((crc ^ u32::from(byte)) & 0xFF).unwrap_or(0);
-        let entry = CRC32_TABLE.get(index).copied().unwrap_or(0);
-        crc = entry ^ (crc >> 8);
+    crc32_continue(0, data)
+}
+
+/// The CRC32 of what `crc` was the CRC32 of, followed by `data` — so a file
+/// too large to hold is checksummed a piece at a time. `crc32_continue(0, d)`
+/// is `crc32(d)`.
+#[must_use]
+pub fn crc32_continue(crc: u32, data: &[u8]) -> u32 {
+    let mut crc: u32 = !crc;
+    // Eight bytes a step ("slicing by eight"): an edit session checksums
+    // every byte of a hardfile it reads in place, and a byte a step took
+    // 7.6 s over 4,000 MB.
+    let mut eights = data.chunks_exact(8);
+    for c in &mut eights {
+        let Ok(c) = <&[u8; 8]>::try_from(c) else {
+            continue;
+        };
+        let low = u32::from(c[0])
+            | (u32::from(c[1]) << 8)
+            | (u32::from(c[2]) << 16)
+            | (u32::from(c[3]) << 24);
+        let x = crc ^ low;
+        crc = entry(7, x)
+            ^ entry(6, x >> 8)
+            ^ entry(5, x >> 16)
+            ^ entry(4, x >> 24)
+            ^ entry(3, u32::from(c[4]))
+            ^ entry(2, u32::from(c[5]))
+            ^ entry(1, u32::from(c[6]))
+            ^ entry(0, u32::from(c[7]));
+    }
+    for &byte in eights.remainder() {
+        crc = entry(0, crc ^ u32::from(byte)) ^ (crc >> 8);
     }
     !crc
 }
 
+/// Entry `index & 0xFF` of slicing table `table`.
+#[inline]
+fn entry(table: usize, index: u32) -> u32 {
+    // Taking the low byte is the algorithm, not a lossy conversion.
+    let i = usize::try_from(index & 0xFF).unwrap_or(0);
+    CRC32_SLICES
+        .get(table)
+        .and_then(|t| t.get(i))
+        .copied()
+        .unwrap_or(0)
+}
+
+/// [`CRC32_TABLE`] and the seven tables that take a byte through one to
+/// seven more bytes of zeros, for [`crc32_continue`].
+#[allow(
+    clippy::indexing_slicing,
+    reason = "const-evaluated: an out-of-range index is a compile error, and both \
+              indices are bounded by their loops"
+)]
+const CRC32_SLICES: [[u32; 256]; 8] = {
+    let mut tables = [[0u32; 256]; 8];
+    tables[0] = CRC32_TABLE;
+    let mut k = 1;
+    while k < 8 {
+        let mut i = 0;
+        while i < 256 {
+            let prev = tables[k - 1][i];
+            tables[k][i] = (prev >> 8) ^ CRC32_TABLE[(prev & 0xFF) as usize];
+            i += 1;
+        }
+        k += 1;
+    }
+    tables
+};
+
 #[cfg(test)]
-#[allow(clippy::unwrap_used, reason = "tests may unwrap")]
+#[allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::cast_possible_truncation,
+    reason = "tests may unwrap, index, and take a low byte"
+)]
 mod tests {
     use super::*;
+
+    /// A byte at a time, as CRC32 is defined.
+    fn crc32_bytewise(data: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for &byte in data {
+            crc = CRC32_TABLE[((crc ^ u32::from(byte)) & 0xFF) as usize] ^ (crc >> 8);
+        }
+        !crc
+    }
+
+    #[test]
+    fn crc32_eight_bytes_a_step_is_crc32() {
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926, "the check value");
+        assert_eq!(crc32(b""), 0);
+        let data: Vec<u8> = (0..4099u32)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+            .collect();
+        for len in [0, 1, 7, 8, 9, 15, 16, 17, 63, 64, 4099] {
+            for start in [0, 1, 3, 5, 8] {
+                let piece = &data[start..(start + len).min(data.len())];
+                assert_eq!(crc32(piece), crc32_bytewise(piece), "{start}+{len}");
+            }
+        }
+        for cut in [0, 1, 7, 8, 1000, 4098, 4099] {
+            let (a, b) = data.split_at(cut);
+            assert_eq!(crc32_continue(crc32(a), b), crc32(&data), "cut at {cut}");
+        }
+    }
 
     #[test]
     fn the_algorithms_differ() {

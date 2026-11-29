@@ -34,7 +34,7 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::Write as _;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use ade_block::Geometry;
@@ -46,6 +46,10 @@ use ade_filesystem::volume::{FsError, Volume};
 pub use ade_filesystem::wipe::Wiped;
 
 use crate::health::{self, Severity};
+use crate::store::{Region, Store};
+use ade_container::bytes::ByteSource;
+use ade_container::file::FileBytes;
+use std::borrow::Cow;
 
 mod table;
 
@@ -171,22 +175,22 @@ impl Step {
     /// they replaced, as they were. No copy of the image, and no comparing
     /// it afterwards (IMP-023).
     ///
-    /// `bytes` is the area the writes are numbered in — the image, or one
-    /// partition's part of it — at byte `offset` of the image, and `area` its
-    /// index; the step records image offsets, so it can be undone whatever
-    /// area is being edited by then.
+    /// The writes are numbered in an area — the image, or one partition's
+    /// part of it — at byte `offset` of the image, and `area` is its index;
+    /// the step records image offsets, so it can be undone whatever area is
+    /// being edited by then.
     fn make(
-        bytes: &mut [u8],
+        store: &mut Store,
         writes: &Writes,
         block_size: usize,
         (offset, area): (usize, usize),
     ) -> Self {
         let mut chunks = Vec::with_capacity(writes.len());
         for (&block, raw) in writes {
-            let at = (block as usize).saturating_mul(block_size);
-            if let Some(there) = bytes.get_mut(at..at.saturating_add(raw.len())) {
-                chunks.push((offset.saturating_add(at), there.to_vec()));
-                there.copy_from_slice(raw);
+            let at = offset.saturating_add((block as usize).saturating_mul(block_size));
+            let mut there = vec![0u8; raw.len()];
+            if store.read_at(at as u64, &mut there) && store.write(at as u64, raw) {
+                chunks.push((at, there));
             }
         }
         Self {
@@ -224,15 +228,17 @@ impl Step {
         }
     }
 
-    /// Swap this step's blocks with `bytes`'s.
-    fn apply(&mut self, bytes: &mut Vec<u8>) {
+    /// Swap this step's blocks with the image's.
+    fn apply(&mut self, store: &mut Store) {
         if let Some(whole) = self.whole.as_mut() {
-            std::mem::swap(whole, bytes);
+            store.swap_whole(whole);
             return;
         }
+        let mut there = Vec::new();
         for (at, chunk) in &mut self.chunks {
-            if let Some(there) = bytes.get_mut(*at..at.saturating_add(chunk.len())) {
-                there.swap_with_slice(chunk);
+            there.resize(chunk.len(), 0);
+            if store.read_at(*at as u64, &mut there) && store.write(*at as u64, chunk) {
+                chunk.copy_from_slice(&there);
             }
         }
     }
@@ -296,7 +302,9 @@ struct AreaState {
 
 /// A disk open for editing.
 pub struct Session {
-    bytes: Vec<u8>,
+    /// The image: held, or left in its file with what edits wrote laid over
+    /// it (ROADMAP §Scale).
+    store: Store,
     /// Whether the image is a partitioned hard disk — even one whose table
     /// lists no partitions.
     partitioned: bool,
@@ -349,11 +357,31 @@ impl Session {
     /// [`EditError::Io`] if it cannot be read; [`EditError::NotEditable`] or
     /// [`EditError::Unsound`] as for [`Self::from_bytes`].
     pub fn open(path: &Path) -> Result<Self, EditError> {
-        let bytes = fs::read(path).map_err(EditError::Io)?;
-        let digest = digest(&bytes);
-        let mut session = Self::from_bytes(bytes)?;
+        Self::open_over(path, crate::input::WHOLE_UP_TO)
+    }
+
+    /// [`Self::open`], reading in place any image larger than `limit` whose
+    /// blocks are its file's — a plain hardfile or a partitioned disk —
+    /// rather than holding it (ROADMAP §Scale).
+    ///
+    /// # Errors
+    /// As [`Self::open`].
+    pub fn open_over(path: &Path, limit: u64) -> Result<Self, EditError> {
+        let file = fs::File::open(path).map_err(EditError::Io)?;
+        let about = file.metadata().map_err(EditError::Io)?;
+        let mut session = if about.is_file() && about.len() > limit {
+            let bytes = FileBytes::new(file).map_err(EditError::Io)?;
+            let kind = ade_container::sniff(&crate::inspect::head_of(&bytes), bytes.size()).kind;
+            if crate::inspect::reads_in_place(kind) {
+                Self::from_store(Store::file(bytes))?
+            } else {
+                Self::from_bytes(fs::read(path).map_err(EditError::Io)?)?
+            }
+        } else {
+            Self::from_bytes(fs::read(path).map_err(EditError::Io)?)?
+        };
         session.origin = Some(path.to_path_buf());
-        session.origin_digest = Some(digest);
+        session.origin_digest = Some(session.store.digest());
         Ok(session)
     }
 
@@ -368,7 +396,20 @@ impl Session {
     /// allocation could land on data, and refusing is the only safe answer
     /// until the bitmap is repaired.
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, EditError> {
-        if let Some((_, geometry)) = crate::inspect::plain_volume_geometry(&bytes) {
+        let head = bytes
+            .get(..crate::inspect::HEAD_BYTES.min(bytes.len()))
+            .unwrap_or(&[]);
+        if ade_container::sniff(head, bytes.len() as u64).kind == ade_container::Kind::Gzip {
+            // A compressed partitioned disk is edited as the disk it holds.
+            let (bytes, _) = crate::inspect::unwrap_container(bytes);
+            return Self::device(Store::held(bytes));
+        }
+        Self::from_store(Store::held(bytes))
+    }
+
+    /// A session over an image: a plain one, or a partitioned disk.
+    fn from_store(store: Store) -> Result<Self, EditError> {
+        if let Some((_, geometry)) = crate::inspect::plain_volume_geometry(&store) {
             let whole = Area {
                 name: None,
                 offset: 0,
@@ -376,9 +417,14 @@ impl Session {
                 saved: None,
                 mounts: true,
             };
-            return Self::assemble(bytes, vec![whole], 0, false);
+            return Self::assemble(store, vec![whole], 0, false);
         }
-        let (inspection, bytes) = crate::inspect::inspect_returning(bytes);
+        Self::device(store)
+    }
+
+    /// A session over a partitioned disk.
+    fn device(store: Store) -> Result<Self, EditError> {
+        let inspection = crate::inspect::inspect_in_place(&store);
         if !matches!(
             inspection.detection.kind,
             ade_container::sniff::Kind::RigidDisk
@@ -390,7 +436,7 @@ impl Session {
                     .to_owned(),
             ));
         }
-        let faults = table_faults(&inspection, bytes.len() as u64);
+        let faults = table_faults(&inspection, store.len());
         if !faults.is_empty() {
             return Err(EditError::NotEditable(format!(
                 "the partition table is not sound, so ADE will not write to this disk: {}",
@@ -402,13 +448,13 @@ impl Session {
         // that has none — still opens: its table can be edited, a partition
         // added and formatted. File edits wait for a volume.
         let first = areas.iter().position(|a| a.mounts).unwrap_or(areas.len());
-        Self::assemble(bytes, areas, first, true)
+        Self::assemble(store, areas, first, true)
     }
 
-    /// A session over `bytes` with `current` of `areas` selected — or none,
+    /// A session over `store` with `current` of `areas` selected — or none,
     /// on a partitioned disk with no volume ADE can mount.
     fn assemble(
-        bytes: Vec<u8>,
+        store: Store,
         areas: Vec<Area>,
         current: usize,
         partitioned: bool,
@@ -419,7 +465,7 @@ impl Session {
             None => return Err(EditError::NotEditable("no area to edit".to_owned())),
         };
         let mut session = Self {
-            bytes,
+            store,
             partitioned,
             geometry,
             offset,
@@ -484,21 +530,15 @@ impl Session {
     /// Examine area `index` — on a device, that partition alone; the table
     /// is held to D-024's checks when the session opens, and no edit can
     /// write outside the partition it was planned in.
-    fn examine(&mut self, index: usize) -> health::Health {
+    fn examine(&self, index: usize) -> health::Health {
         let name = self.areas.get(index).and_then(|a| a.name.clone());
-        let (report, bytes) =
-            health::examine_partition_returning(std::mem::take(&mut self.bytes), name.as_deref());
-        self.bytes = bytes;
-        report
+        health::examine_in_place(&self.store, name.as_deref())
     }
 
     /// As [`Self::examine`] for the selected area, with the blocks in use.
-    fn examine_in_use(&mut self) -> (health::Health, std::collections::HashSet<u32>) {
+    fn examine_in_use(&self) -> (health::Health, std::collections::HashSet<u32>) {
         let name = self.areas.get(self.current).and_then(|a| a.name.clone());
-        let (report, in_use, bytes) =
-            health::examine_in_use_returning(std::mem::take(&mut self.bytes), name.as_deref());
-        self.bytes = bytes;
-        (report, in_use)
+        health::examine_in_place_in_use(&self.store, name.as_deref())
     }
 
     fn load(&mut self, state: &AreaState) {
@@ -637,24 +677,79 @@ impl Session {
         Ok(state)
     }
 
-    /// The selected area's bytes: the image, or one partition's part of it.
-    fn part(&self) -> &[u8] {
-        let len = usize::try_from(self.geometry.total_bytes()).unwrap_or(usize::MAX);
-        let end = self.offset.saturating_add(len).min(self.bytes.len());
-        self.bytes.get(self.offset.min(end)..end).unwrap_or(&[])
+    /// The selected area as blocks: the image, or one partition of it.
+    fn region(&self) -> Region<'_> {
+        self.store.region(self.offset as u64, self.geometry)
     }
 
-    fn part_mut(&mut self) -> &mut [u8] {
-        let len = usize::try_from(self.geometry.total_bytes()).unwrap_or(usize::MAX);
-        let end = self.offset.saturating_add(len).min(self.bytes.len());
-        let start = self.offset.min(end);
-        self.bytes.get_mut(start..end).unwrap_or(&mut [])
+    /// A draft of the selected area, nothing yet written.
+    fn draft(&self) -> Draft<'_> {
+        Draft::over(Box::new(self.region()), self.geometry)
     }
 
-    /// The image as it now stands.
+    /// The image as it now stands: borrowed when the session holds it, and
+    /// copied — the whole image — when it is read from its file
+    /// ([`Self::reads_in_place`]).
     #[must_use]
-    pub fn bytes(&self) -> &[u8] {
-        &self.bytes
+    pub fn bytes(&self) -> Cow<'_, [u8]> {
+        self.store
+            .held_bytes()
+            .map_or_else(|| Cow::Owned(self.store.to_vec()), Cow::Borrowed)
+    }
+
+    /// The image's length in bytes.
+    #[must_use]
+    pub fn image_len(&self) -> u64 {
+        self.store.len()
+    }
+
+    /// Whether the image is read from its file rather than held — every
+    /// image past [`crate::input::WHOLE_UP_TO`] that [`Self::open`] can read
+    /// in place. What edits write is then all the session holds of it.
+    #[must_use]
+    pub const fn reads_in_place(&self) -> bool {
+        self.store.in_place()
+    }
+
+    /// The bytes the session holds for the image: the whole image when it is
+    /// held, and what edits have written over it when it is read in place.
+    #[must_use]
+    pub fn held(&self) -> usize {
+        self.store
+            .held_bytes()
+            .map_or_else(|| self.store.changed_bytes(), <[u8]>::len)
+    }
+
+    /// The image as it now stands, to browse: read where it is, through a
+    /// second handle on its file and a copy of what the edits wrote — or, for
+    /// an image the session holds, a copy of it. Later edits do not change
+    /// it.
+    ///
+    /// # Errors
+    /// [`crate::InspectionError`] if it cannot be read as an image.
+    pub fn image(&self) -> Result<crate::Image, crate::InspectionError> {
+        crate::Image::from_store(self.store.snapshot()?)
+    }
+
+    /// The image as it now stands, inspected in place.
+    #[must_use]
+    pub fn inspect(&self) -> crate::Inspection {
+        crate::inspect::inspect_in_place(&self.store)
+    }
+
+    /// The whole image as it now stands, examined in place — on a
+    /// partitioned disk, the disk rather than the selected partition.
+    #[must_use]
+    pub fn examine_image(&self) -> health::Health {
+        health::examine_in_place(&self.store, None)
+    }
+
+    /// Write the image as it now stands to `out`, a piece at a time.
+    ///
+    /// # Errors
+    /// Whatever writing reports, or reading the image from its file.
+    pub fn write_into(&self, out: &mut dyn Write) -> std::io::Result<()> {
+        self.store.write_into(out)
     }
 
     /// The volume's shape.
@@ -721,7 +816,7 @@ impl Session {
     /// The session's own bytes as blocks a volume can be mounted on — a draft
     /// with nothing written, so reading needs no copy of the image (IMP-023).
     fn view(&self) -> Draft<'_> {
-        Draft::new(self.part(), self.geometry)
+        self.draft()
     }
 
     /// Delete the entry at `block`: a file, a soft link, or an empty
@@ -804,7 +899,7 @@ impl Session {
             // back puts every block they changed back as it was.
             while self.undo.len() > undo_depth {
                 if let Some(mut step) = self.undo.pop() {
-                    step.apply(&mut self.bytes);
+                    step.apply(&mut self.store);
                 }
             }
             self.redo = redo;
@@ -889,7 +984,7 @@ impl Session {
             )
             .collect();
         let mut done = Repaired::default();
-        let mut draft = Draft::new(self.part(), self.geometry);
+        let mut draft = self.draft();
 
         if let Some(bitmap) = &report.bitmap {
             let wrong = bitmap.referenced_but_free > 0
@@ -1051,7 +1146,7 @@ impl Session {
             in_use_for_free = Some(in_use);
         }
         let writes = {
-            let mut draft = Draft::new(self.part(), self.geometry);
+            let mut draft = self.draft();
             if let Some(in_use) = &in_use_for_free {
                 done.free = Some(ade_filesystem::wipe::free_space_in(
                     &mut draft,
@@ -1210,7 +1305,7 @@ impl Session {
             return Err(EditError::Unsound(format!("{why}; repair the disk first")));
         }
         let (block, writes) = {
-            let mut draft = Draft::new(self.part(), self.geometry);
+            let mut draft = self.draft();
             let block = change(&mut draft)?;
             (block, draft.into_writes())
         };
@@ -1229,7 +1324,7 @@ impl Session {
         self.require_volume()?;
         let block_size = self.geometry.block_size() as usize;
         let at = (self.offset, self.current);
-        let mut step = Step::make(self.part_mut(), writes, block_size, at);
+        let mut step = Step::make(&mut self.store, writes, block_size, at);
         let report = self.examine(self.current);
         match self.judge(&report, allowed) {
             Ok(after) => {
@@ -1237,7 +1332,7 @@ impl Session {
                 Ok(())
             }
             Err(refused) => {
-                step.apply(&mut self.bytes);
+                step.apply(&mut self.store);
                 Err(refused)
             }
         }
@@ -1381,7 +1476,7 @@ impl Session {
         let Some(mut step) = self.undo.pop() else {
             return false;
         };
-        step.apply(&mut self.bytes);
+        step.apply(&mut self.store);
         let (touched, table) = (step.areas.clone(), step.table);
         self.redo.push(step);
         self.after_history(&touched, table);
@@ -1394,7 +1489,7 @@ impl Session {
         let Some(mut step) = self.redo.pop() else {
             return false;
         };
-        step.apply(&mut self.bytes);
+        step.apply(&mut self.store);
         let (touched, table) = (step.areas.clone(), step.table);
         self.push_undo(step);
         self.after_history(&touched, table);
@@ -1450,7 +1545,28 @@ impl Session {
         if path.exists() && !ours {
             return Err(EditError::Exists);
         }
-        write_atomically(path, &self.bytes).map_err(EditError::Io)?;
+        // Read in place, the image is its file under the edits, and a change
+        // to the file since it was read would be saved mixed with them. The
+        // file is checksummed as it is written out, in the same pass, and
+        // the save abandoned if it is not what was read.
+        let expected = self
+            .store
+            .in_place()
+            .then_some(self.origin_digest)
+            .flatten();
+        let changed = std::cell::Cell::new(false);
+        let saved = write_atomically(path, &|out| {
+            let digests = self.store.write_digested(out)?;
+            if expected.is_some_and(|d| d != digests.under) {
+                changed.set(true);
+                return Err(std::io::Error::other("the image's file changed"));
+            }
+            Ok(())
+        });
+        if changed.get() {
+            return Err(EditError::ChangedOnDisk);
+        }
+        saved.map_err(EditError::Io)?;
         self.destination = Some(path.to_path_buf());
         self.dirty = false;
         Ok(())
@@ -1475,10 +1591,6 @@ impl Session {
     /// session last read or wrote, or [`EditError::Io`].
     pub fn save_over_original(&mut self, keep_backup: bool) -> Result<Option<PathBuf>, EditError> {
         let origin = self.origin.clone().ok_or(EditError::NoOriginal)?;
-        let on_disk = fs::read(&origin).map_err(EditError::Io)?;
-        if Some(digest(&on_disk)) != self.origin_digest {
-            return Err(EditError::ChangedOnDisk);
-        }
         let mut made = None;
         if keep_backup && self.backup.is_none() {
             let path = backup_name(&origin).ok_or_else(|| {
@@ -1486,12 +1598,39 @@ impl Session {
                     "no free name for a backup beside the file",
                 ))
             })?;
-            write_new(&path, &on_disk).map_err(EditError::Io)?;
+            // The backup is the file as it is on disk, checksummed as it is
+            // copied: one read of a hardfile, not two.
+            let found = std::cell::Cell::new(None);
+            write_new(&path, &|out| {
+                found.set(Some(copy_digesting(&origin, out)?));
+                Ok(())
+            })
+            .map_err(EditError::Io)?;
+            if found.get() != self.origin_digest {
+                let _ = fs::remove_file(&path);
+                return Err(EditError::ChangedOnDisk);
+            }
             self.backup = Some(path.clone());
             made = Some(path);
+        } else {
+            self.check_origin()?;
         }
-        write_atomically(&origin, &self.bytes).map_err(EditError::Io)?;
-        self.origin_digest = Some(digest(&self.bytes));
+        let written = std::cell::Cell::new(None);
+        write_atomically(&origin, &|out| {
+            written.set(Some(self.store.write_digested(out)?.written));
+            Ok(())
+        })
+        .map_err(EditError::Io)?;
+        if self.store.in_place() {
+            // The file read from is the one just replaced: what is left
+            // open is the old one, gone from its folder. Read the new one,
+            // which holds every edit, with nothing laid over it.
+            let file = fs::File::open(&origin)
+                .and_then(FileBytes::new)
+                .map_err(EditError::Io)?;
+            self.store.reread(file);
+        }
+        self.origin_digest = written.get();
         self.dirty = false;
         Ok(made)
     }
@@ -1516,6 +1655,18 @@ impl Session {
     pub fn save(&mut self) -> Result<(), EditError> {
         let path = self.destination.clone().ok_or(EditError::NoDestination)?;
         self.save_as(&path)
+    }
+
+    /// Refuse to save over the file the session was opened from while it is
+    /// not as the session last knew it (D-020).
+    fn check_origin(&self) -> Result<(), EditError> {
+        let Some(origin) = self.origin.as_deref() else {
+            return Ok(());
+        };
+        if Some(file_digest(origin).map_err(EditError::Io)?) != self.origin_digest {
+            return Err(EditError::ChangedOnDisk);
+        }
+        Ok(())
     }
 }
 
@@ -1914,8 +2065,26 @@ fn same_file(a: &Path, b: &Path) -> bool {
 }
 
 /// A file's length and CRC32: enough to notice that it changed.
-fn digest(bytes: &[u8]) -> (u64, u32) {
-    (bytes.len() as u64, ade_block::checksum::crc32(bytes))
+/// Copy the file at `path` to `out`, returning its length and CRC32.
+fn copy_digesting(path: &Path, out: &mut dyn Write) -> std::io::Result<(u64, u32)> {
+    let mut file = fs::File::open(path)?;
+    let mut piece = vec![0u8; 1 << 20];
+    let (mut len, mut crc) = (0u64, 0u32);
+    loop {
+        let n = std::io::Read::read(&mut file, &mut piece)?;
+        let Some(got) = piece.get(..n).filter(|g| !g.is_empty()) else {
+            return Ok((len, crc));
+        };
+        crc = ade_block::checksum::crc32_continue(crc, got);
+        len = len.saturating_add(n as u64);
+        out.write_all(got)?;
+    }
+}
+
+/// The length and CRC32 of the file at `path`, read a piece at a time.
+fn file_digest(path: &Path) -> std::io::Result<(u64, u32)> {
+    let file = FileBytes::new(fs::File::open(path)?)?;
+    Ok(crate::store::digest_of(&file))
 }
 
 /// The first of `<file>.orig`, `<file>.orig-2` … that does not exist.
@@ -1936,10 +2105,10 @@ fn backup_name(origin: &Path) -> Option<PathBuf> {
 /// Write a file that must not already exist, flushed before returning. A
 /// partial one is removed: a half-written backup is worse than none, because
 /// it would be trusted.
-fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+fn write_new(path: &Path, contents: Fill<'_>) -> std::io::Result<()> {
     let result = (|| {
         let mut file = fs::File::create_new(path)?;
-        file.write_all(bytes)?;
+        contents(&mut file)?;
         file.sync_all()
     })();
     if result.is_err() {
@@ -1950,7 +2119,10 @@ fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// Write `bytes` to `path` so that `path` holds either its old contents or
 /// all of the new ones, whatever happens part way (D-018 part 3).
-fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+/// What writes a file's contents to it.
+type Fill<'a> = &'a dyn Fn(&mut dyn Write) -> std::io::Result<()>;
+
+fn write_atomically(path: &Path, contents: Fill<'_>) -> std::io::Result<()> {
     let dir = match path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
         _ => PathBuf::from("."),
@@ -1963,7 +2135,13 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let temp = dir.join(format!(".{name}.ade-{}.tmp", std::process::id()));
     let result = (|| {
         let mut file = fs::File::create_new(&temp)?;
-        file.write_all(bytes)?;
+        {
+            // Buffered: an image read from its file arrives a piece at a
+            // time, and a held one in one write either way.
+            let mut out = std::io::BufWriter::with_capacity(1 << 20, &mut file);
+            contents(&mut out)?;
+            out.flush()?;
+        }
         file.sync_all()?;
         fs::rename(&temp, path)?;
         // Make the rename itself durable. Best effort: not every platform can
@@ -1986,7 +2164,7 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     reason = "tests build their own buffers"
 )]
 mod tests {
-    use super::{CHUNK, Session, Step, Writes};
+    use super::{CHUNK, Session, Step, Store, Writes};
     use ade_block::Geometry;
     use ade_filesystem::dostype::Dostype;
     use ade_filesystem::format::{self, Stamp};
@@ -2026,11 +2204,11 @@ mod tests {
         let mut step = Step::between(before.clone(), &after);
         assert_eq!(step.size(), CHUNK * 2, "two blocks changed, two held");
 
-        let mut image = after.clone();
+        let mut image = Store::held(after.clone());
         step.apply(&mut image);
-        assert_eq!(image, before, "applied once: undone");
+        assert_eq!(image.to_vec(), before, "applied once: undone");
         step.apply(&mut image);
-        assert_eq!(image, after, "applied again: redone");
+        assert_eq!(image.to_vec(), after, "applied again: redone");
     }
 
     #[test]
@@ -2046,9 +2224,9 @@ mod tests {
         third[CHUNK * 2] = 2;
         let mut group = Step::between(first.clone(), &second);
         group.absorb(Step::between(second, &third));
-        let mut image = third;
+        let mut image = Store::held(third);
         group.apply(&mut image);
-        assert_eq!(image, first);
+        assert_eq!(image.to_vec(), first);
     }
 
     #[test]
@@ -2056,10 +2234,10 @@ mod tests {
         let before = vec![5u8; CHUNK * 2];
         let after = vec![5u8; CHUNK * 3];
         let mut step = Step::between(before.clone(), &after);
-        let mut image = after.clone();
+        let mut image = Store::held(after.clone());
         step.apply(&mut image);
-        assert_eq!(image, before);
+        assert_eq!(image.to_vec(), before);
         step.apply(&mut image);
-        assert_eq!(image, after);
+        assert_eq!(image.to_vec(), after);
     }
 }

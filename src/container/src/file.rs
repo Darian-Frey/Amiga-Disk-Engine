@@ -126,6 +126,18 @@ impl FileBytes {
         let size = file.metadata()?.len();
         Ok(Self { file, size })
     }
+
+    /// A second handle on the same file, at the same length: what it reads
+    /// is what this one reads, even once the file is gone from its folder.
+    ///
+    /// # Errors
+    /// [`io::Error`] if the handle cannot be duplicated.
+    pub fn try_clone(&self) -> io::Result<Self> {
+        Ok(Self {
+            file: self.file.try_clone()?,
+            size: self.size,
+        })
+    }
 }
 
 impl ByteSource for FileBytes {

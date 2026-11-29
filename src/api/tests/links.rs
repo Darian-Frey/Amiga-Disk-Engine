@@ -89,17 +89,17 @@ fn links_are_made_read_through_and_deleted_on_every_type() {
         let newer = s.make_link(file, sub, b"d\xe9ep.bin").unwrap();
         s.make_link(sub, root, b"dirlink").unwrap();
         assert!(
-            codes(s.bytes()).is_empty(),
+            codes(&s.bytes()).is_empty(),
             "DOS\\{flags}: {:?}",
-            codes(s.bytes())
+            codes(&s.bytes())
         );
 
         // The chain, as AmigaDOS makes it: the object names the newest link,
         // which names the older one.
-        assert_eq!(field(s.bytes(), file, 40), newer, "DOS\\{flags}");
-        assert_eq!(field(s.bytes(), newer, 40), older);
-        assert_eq!(field(s.bytes(), older, 40), 0);
-        assert_eq!(field(s.bytes(), older, 44), file, "real_entry");
+        assert_eq!(field(&s.bytes(), file, 40), newer, "DOS\\{flags}");
+        assert_eq!(field(&s.bytes(), newer, 40), older);
+        assert_eq!(field(&s.bytes(), older, 40), 0);
+        assert_eq!(field(&s.bytes(), older, 44), file, "real_entry");
 
         for path in ["link.bin", "Sub/d\u{e9}ep.bin", "dirlink/other.bin"] {
             let want: &[u8] = if path.ends_with("other.bin") {
@@ -107,24 +107,24 @@ fn links_are_made_read_through_and_deleted_on_every_type() {
             } else {
                 &data
             };
-            assert!(read(s.bytes(), path) == want, "DOS\\{flags}: {path}");
+            assert!(read(&s.bytes(), path) == want, "DOS\\{flags}: {path}");
         }
 
         // Deleting the older link unhooks it from the chain.
         s.delete(older).unwrap();
-        assert_eq!(field(s.bytes(), newer, 40), 0, "DOS\\{flags}");
-        assert!(!exists(s.bytes(), "link.bin"));
+        assert_eq!(field(&s.bytes(), newer, 40), 0, "DOS\\{flags}");
+        assert!(!exists(&s.bytes(), "link.bin"));
         let dirlink = s.entry("dirlink").unwrap();
         s.delete(dirlink).unwrap();
         assert_eq!(
-            field(s.bytes(), sub, 40),
+            field(&s.bytes(), sub, 40),
             0,
             "DOS\\{flags}: the directory's chain"
         );
         assert!(
-            codes(s.bytes()).is_empty(),
+            codes(&s.bytes()).is_empty(),
             "DOS\\{flags}: {:?}",
-            codes(s.bytes())
+            codes(&s.bytes())
         );
     }
 }
@@ -142,55 +142,55 @@ fn deleting_a_linked_file_promotes_the_newest_link() {
         let d = s.make_dir(root, b"D").unwrap();
         let a = s.make_link(file, root, b"a.bin").unwrap();
         let b = s.make_link(file, d, b"b.bin").unwrap();
-        let before_date = (field(s.bytes(), file, 92), field(s.bytes(), file, 88));
+        let before_date = (field(&s.bytes(), file, 92), field(&s.bytes(), file, 88));
         s.delete(file).unwrap();
 
-        assert!(!exists(s.bytes(), "f.bin"), "DOS\\{flags}");
+        assert!(!exists(&s.bytes(), "f.bin"), "DOS\\{flags}");
         assert_eq!(
             s.entry("D/b.bin").unwrap(),
             file,
             "the header block is kept"
         );
         assert_eq!(
-            field(s.bytes(), file, 12),
+            field(&s.bytes(), file, 12),
             d,
             "it moved to the link's directory"
         );
         assert_eq!(
-            field(s.bytes(), file, 40),
+            field(&s.bytes(), file, 40),
             a,
             "and took the link's successor"
         );
         assert_eq!(
-            field(s.bytes(), file, 4),
+            field(&s.bytes(), file, 4),
             0xFFFF_FFFD,
             "and is a file again"
         );
         assert_eq!(
-            (field(s.bytes(), file, 92), field(s.bytes(), file, 88)),
+            (field(&s.bytes(), file, 92), field(&s.bytes(), file, 88)),
             before_date,
             "its own datestamp"
         );
-        assert!(read(s.bytes(), "D/b.bin") == data);
+        assert!(read(&s.bytes(), "D/b.bin") == data);
         assert!(
-            read(s.bytes(), "a.bin") == data,
+            read(&s.bytes(), "a.bin") == data,
             "the other link still reaches it"
         );
         assert!(
-            codes(s.bytes()).is_empty(),
+            codes(&s.bytes()).is_empty(),
             "DOS\\{flags}: {:?}",
-            codes(s.bytes())
+            codes(&s.bytes())
         );
         let _ = b;
 
         // And the last one: deleting the promoted file promotes `a.bin`.
         s.delete(file).unwrap();
-        assert!(read(s.bytes(), "a.bin") == data);
-        assert_eq!(field(s.bytes(), file, 40), 0);
+        assert!(read(&s.bytes(), "a.bin") == data);
+        assert_eq!(field(&s.bytes(), file, 40), 0);
         assert!(
-            codes(s.bytes()).is_empty(),
+            codes(&s.bytes()).is_empty(),
             "DOS\\{flags}: {:?}",
-            codes(s.bytes())
+            codes(&s.bytes())
         );
     }
 }
@@ -203,7 +203,7 @@ fn a_linked_empty_directory_promotes_too() {
     s.make_link(e, root, b"EL").unwrap();
     s.delete(e).unwrap();
     assert_eq!(s.entry("EL").unwrap(), e);
-    assert!(codes(s.bytes()).is_empty(), "{:?}", codes(s.bytes()));
+    assert!(codes(&s.bytes()).is_empty(), "{:?}", codes(&s.bytes()));
 }
 
 #[test]
@@ -218,9 +218,9 @@ fn links_and_linked_entries_rename_and_move() {
     s.move_entry(link, d).unwrap();
     s.move_entry(file, d).unwrap();
     s.rename(file, b"moved").unwrap();
-    assert!(read(s.bytes(), "D/renamed") == data);
-    assert!(read(s.bytes(), "D/moved") == data);
-    assert!(codes(s.bytes()).is_empty(), "{:?}", codes(s.bytes()));
+    assert!(read(&s.bytes(), "D/renamed") == data);
+    assert!(read(&s.bytes(), "D/moved") == data);
+    assert!(codes(&s.bytes()).is_empty(), "{:?}", codes(&s.bytes()));
 }
 
 #[test]
@@ -245,7 +245,7 @@ fn what_cannot_be_linked_is_refused() {
         s.make_link(file, root, b"F"),
         Err(EditError::Refused(FsEditError::Exists { .. }))
     ));
-    assert_eq!(codes(s.bytes()), Vec::<&str>::new());
+    assert_eq!(codes(&s.bytes()), Vec::<&str>::new());
 }
 
 /// Rewrite the long `back` bytes from the end of `block`, and reseal it.
@@ -310,5 +310,5 @@ fn a_directory_link_lists_and_resolves_as_its_directory() {
         .map(ade_core::layers::filesystem::entry::Entry::name_lossy)
         .collect();
     assert_eq!(listed, vec!["inside".to_owned()]);
-    assert!(read(s.bytes(), "dirlink/inside") == b"held");
+    assert!(read(&s.bytes(), "dirlink/inside") == b"held");
 }

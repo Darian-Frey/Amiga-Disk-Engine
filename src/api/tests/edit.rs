@@ -208,7 +208,7 @@ fn a_directory_appears_on_every_filesystem() {
         let root = s.root();
         let dir = s.make_dir(root, b"Drawer").unwrap();
         assert!(s.is_dirty());
-        assert_clean(s.bytes(), &format!("DOS\\{flags} mkdir"));
+        assert_clean(&s.bytes(), &format!("DOS\\{flags} mkdir"));
         assert_eq!(
             s.directory("drawer").unwrap(),
             dir,
@@ -265,7 +265,7 @@ fn files_of_every_awkward_size_read_back_through_both_readers() {
             s.add_file(root, name.as_bytes(), &data).unwrap();
             want.insert(name, data);
         }
-        assert_both_agree(s.bytes(), &want, &format!("DOS\\{flags} sizes"));
+        assert_both_agree(&s.bytes(), &want, &format!("DOS\\{flags} sizes"));
     }
 }
 
@@ -282,7 +282,7 @@ fn files_go_into_subdirectories() {
             s.add_file(dir, b"readme", &data).unwrap();
             want.insert(format!("{prefix}readme"), data);
         }
-        assert_both_agree(s.bytes(), &want, &format!("DOS\\{flags} nested"));
+        assert_both_agree(&s.bytes(), &want, &format!("DOS\\{flags} nested"));
     }
 }
 
@@ -302,7 +302,7 @@ fn a_crowded_directory_fills_hash_chains_and_cache_blocks() {
             s.add_file(root, name.as_bytes(), &data).unwrap();
             want.insert(name, data);
         }
-        assert_both_agree(s.bytes(), &want, &format!("DOS\\{flags} crowded"));
+        assert_both_agree(&s.bytes(), &want, &format!("DOS\\{flags} crowded"));
 
         let health = ade_core::health::examine(s.bytes().to_vec());
         if flags >= 4 {
@@ -362,7 +362,7 @@ fn international_names_hash_the_way_the_volume_does() {
             let data = pattern(300, i as u8);
             let block = s.add_file(root, name, &data).unwrap();
             assert_eq!(
-                slot_of(s.bytes(), root, block),
+                slot_of(&s.bytes(), root, block),
                 Some(hash_name(name, 72, international) as usize),
                 "DOS\\{flags}: {name:?} is in the wrong slot"
             );
@@ -384,7 +384,7 @@ fn international_names_hash_the_way_the_volume_does() {
                 );
             }
         }
-        assert_clean(s.bytes(), &format!("DOS\\{flags} latin-1"));
+        assert_clean(&s.bytes(), &format!("DOS\\{flags} latin-1"));
     }
 }
 
@@ -471,7 +471,7 @@ fn a_disk_can_be_filled_exactly() {
             let image = ade_core::Image::from_bytes(s.bytes().to_vec()).unwrap();
             assert!(image.volume().unwrap().lookup("more").is_ok());
         }
-        assert_both_agree(s.bytes(), &want, &format!("DOS\\{flags} full"));
+        assert_both_agree(&s.bytes(), &want, &format!("DOS\\{flags} full"));
     }
 }
 
@@ -493,7 +493,7 @@ fn undo_and_redo_move_through_whole_edits() {
     // A new edit discards what could have been redone.
     s.make_dir(root, b"three").unwrap();
     assert!(!s.can_redo());
-    assert_clean(s.bytes(), "after undo and redo");
+    assert_clean(&s.bytes(), "after undo and redo");
 }
 
 #[test]
@@ -527,12 +527,12 @@ fn a_save_never_lands_on_the_original() {
     let copy = scratch.0.join("copy.adf");
     s.save_as(&copy).unwrap();
     assert!(!s.is_dirty());
-    assert_eq!(std::fs::read(&copy).unwrap(), s.bytes());
+    assert_eq!(std::fs::read(&copy).unwrap(), &*s.bytes());
 
     // The destination ADE made may be saved over again.
     s.add_file(root, b"later", b"x").unwrap();
     s.save().unwrap();
-    assert_eq!(std::fs::read(&copy).unwrap(), s.bytes());
+    assert_eq!(std::fs::read(&copy).unwrap(), &*s.bytes());
 
     assert_eq!(std::fs::read(&original).unwrap(), pristine);
     let leftovers: Vec<_> = std::fs::read_dir(&scratch.0)
@@ -594,7 +594,7 @@ fn a_disk_whose_bitmap_hides_live_blocks_is_edited_only_once_repaired() {
     let repaired = s.repair(false).unwrap();
     assert_eq!(repaired.bitmap.unwrap().now_used, vec![data]);
     s.make_dir(root, b"Allowed").unwrap();
-    assert_clean(s.bytes(), "repaired, then edited");
+    assert_clean(&s.bytes(), "repaired, then edited");
 }
 
 /// Real disks, not just ones ADE made: add a directory and a file to every
@@ -821,7 +821,7 @@ fn an_empty_or_failed_group_leaves_nothing_to_undo_and_groups_nest() {
         s.can_undo(),
         "E and F were separate steps once the group closed"
     );
-    assert_clean(s.bytes(), "after grouped edits");
+    assert_clean(&s.bytes(), "after grouped edits");
 }
 
 #[test]
@@ -847,7 +847,7 @@ fn saving_over_the_original_keeps_it_as_a_backup_first() {
     );
     assert_eq!(
         std::fs::read(&original).unwrap(),
-        s.bytes(),
+        &*s.bytes(),
         "the original holds the edit"
     );
     assert!(!s.is_dirty());
@@ -857,7 +857,7 @@ fn saving_over_the_original_keeps_it_as_a_backup_first() {
     s.make_dir(root, b"Second").unwrap();
     assert_eq!(s.save_over_original(true).unwrap(), None);
     assert_eq!(std::fs::read(&backup).unwrap(), pristine);
-    assert_eq!(std::fs::read(&original).unwrap(), s.bytes());
+    assert_eq!(std::fs::read(&original).unwrap(), &*s.bytes());
 
     // A later session never overwrites the earlier backup.
     let mut later = Session::open(&original).unwrap();
@@ -917,7 +917,7 @@ fn a_file_changed_behind_the_session_is_not_saved_over() {
     s.make_dir(root, b"X").unwrap();
     assert_eq!(s.save_over_original(false).unwrap(), None);
     assert!(!scratch.0.join("made.adf.orig").exists());
-    assert_eq!(std::fs::read(&made).unwrap(), s.bytes());
+    assert_eq!(std::fs::read(&made).unwrap(), &*s.bytes());
 
     // A session not opened from a file has no original.
     let mut loose = Session::from_bytes(blank(3)).unwrap();
@@ -952,22 +952,22 @@ fn a_deleted_file_is_gone_and_its_blocks_are_free_on_every_filesystem() {
         let inner = pattern(5000, 7);
         s.add_file(drawer, b"inner", &inner).unwrap();
         want.insert("Drawer/inner".to_owned(), inner);
-        let before = used(s.bytes());
+        let before = used(&s.bytes());
 
         // Large enough for extension blocks on OFS: 72 data blocks of 488
         // bytes fill the header's table.
         let doomed = pattern(40_000, 3);
         let block = s.add_file(drawer, b"doomed", &doomed).unwrap();
-        assert!(used(s.bytes()) > before);
+        assert!(used(&s.bytes()) > before);
         s.delete(block).unwrap();
 
         assert_eq!(
-            used(s.bytes()),
+            used(&s.bytes()),
             before,
             "DOS\\{flags}: every block the file took is free again"
         );
         assert!(s.entry("Drawer/doomed").is_err());
-        assert_both_agree(s.bytes(), &want, &format!("DOS\\{flags} delete"));
+        assert_both_agree(&s.bytes(), &want, &format!("DOS\\{flags} delete"));
         // On a cached volume the record goes too: `-c` lists from the cache.
         let scratch = Scratch::new(&format!("delc{flags}"));
         let path = scratch.0.join("d.adf");
@@ -1025,7 +1025,7 @@ fn a_directory_is_deleted_only_when_empty_or_as_a_whole_tree() {
     for flags in FLAGS {
         let mut s = session(flags);
         let root = s.root();
-        let before = used(s.bytes());
+        let before = used(&s.bytes());
         let top = s.make_dir(root, b"Top").unwrap();
         let mid = s.make_dir(top, b"Mid").unwrap();
         s.add_file(mid, b"a", &pattern(2000, 1)).unwrap();
@@ -1045,8 +1045,8 @@ fn a_directory_is_deleted_only_when_empty_or_as_a_whole_tree() {
 
         // The whole tree: gone, every block free, one undo brings it back.
         assert_eq!(s.delete_tree(top).unwrap(), 4);
-        assert_eq!(used(s.bytes()), before, "DOS\\{flags}");
-        assert_both_agree(s.bytes(), &BTreeMap::new(), &format!("DOS\\{flags} tree"));
+        assert_eq!(used(&s.bytes()), before, "DOS\\{flags}");
+        assert_both_agree(&s.bytes(), &BTreeMap::new(), &format!("DOS\\{flags} tree"));
         assert!(s.undo());
         assert!(
             s.bytes() == full.as_slice(),
@@ -1105,16 +1105,16 @@ fn a_renamed_entry_is_found_by_its_new_name_on_every_filesystem() {
         let file = s.add_file(root, b"old-name", &data).unwrap();
         let dir = s.make_dir(root, b"Folder").unwrap();
         s.add_file(dir, b"inside", b"still here").unwrap();
-        let used_before = used(s.bytes());
+        let used_before = used(&s.bytes());
 
         // An accented name, so a wrong hash function would file it where no
         // lookup looks (C-006); and a folder, whose children must follow it.
         let new: &[u8] = b"nouveau-r\xE9sum\xE9";
         s.rename(file, new).unwrap();
         s.rename(dir, b"Renamed").unwrap();
-        assert_eq!(used(s.bytes()), used_before, "a rename takes no blocks");
+        assert_eq!(used(&s.bytes()), used_before, "a rename takes no blocks");
         assert_eq!(
-            slot_of(s.bytes(), root, file),
+            slot_of(&s.bytes(), root, file),
             Some(hash_name(new, 72, international) as usize),
             "DOS\\{flags}: filed under its new name's slot"
         );
@@ -1124,8 +1124,8 @@ fn a_renamed_entry_is_found_by_its_new_name_on_every_filesystem() {
         want.insert("nouveau-r\u{e9}sum\u{e9}".to_owned(), data.clone());
         // ADE's reading; ADFlib's is checked by name below, because its
         // extraction writes Latin-1 names that do not round-trip as UTF-8.
-        assert_clean(s.bytes(), &format!("DOS\\{flags} rename"));
-        assert_eq!(ade_files(s.bytes()), want, "DOS\\{flags} rename");
+        assert_clean(&s.bytes(), &format!("DOS\\{flags} rename"));
+        assert_eq!(ade_files(&s.bytes()), want, "DOS\\{flags} rename");
 
         // ADFlib finds it **by name**, which goes through the hash.
         let scratch = Scratch::new(&format!("ren{flags}"));
@@ -1192,7 +1192,7 @@ fn deleting_from_a_crowded_cached_directory_gives_cache_blocks_back() {
     // one has.
     let mut s = session(5);
     let root = s.root();
-    let before = used(s.bytes());
+    let before = used(&s.bytes());
     let blocks: Vec<u32> = (0..60)
         .map(|i| {
             s.add_file(root, format!("file-{i:02}").as_bytes(), b"x")
@@ -1201,10 +1201,10 @@ fn deleting_from_a_crowded_cached_directory_gives_cache_blocks_back() {
         .collect();
     for (i, block) in blocks.iter().enumerate() {
         s.delete(*block).unwrap();
-        assert_clean(s.bytes(), &format!("after deleting {i}"));
+        assert_clean(&s.bytes(), &format!("after deleting {i}"));
     }
-    assert_eq!(used(s.bytes()), before, "files and cache blocks all free");
-    assert_both_agree(s.bytes(), &BTreeMap::new(), "emptied cached root");
+    assert_eq!(used(&s.bytes()), before, "files and cache blocks all free");
+    assert_both_agree(&s.bytes(), &BTreeMap::new(), "emptied cached root");
 }
 
 #[test]
@@ -1273,7 +1273,7 @@ fn corpus_files_rename_and_delete_and_the_disk_stays_sound() {
             (out.status.success() && !out.stdout.is_empty()).then_some(out.stdout)
         };
         let before = intact
-            .then(|| fetch(s.bytes(), &file.name, "corpus-before"))
+            .then(|| fetch(&s.bytes(), &file.name, "corpus-before"))
             .flatten();
 
         match s.rename(file.block, b"ADE-renamed") {
@@ -1287,7 +1287,7 @@ fn corpus_files_rename_and_delete_and_the_disk_stays_sound() {
         // Only where ADFlib read the file at all before: a disk it chokes on
         // for its own reasons is not blamed on the rename.
         if let Some(before) = before {
-            let after = fetch(s.bytes(), b"ADE-renamed", "corpus-after");
+            let after = fetch(&s.bytes(), b"ADE-renamed", "corpus-after");
             checked += 1;
             assert!(
                 after.as_deref() == Some(before.as_slice()),

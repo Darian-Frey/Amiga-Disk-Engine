@@ -74,7 +74,7 @@ fn a_hard_disk_reads_the_same_held_or_in_place() {
     let root = s.root();
     s.add_file(root, b"asl.library", &vec![0x4Eu8; 2_000_000])
         .unwrap();
-    let path = file("plain.hdf", s.bytes());
+    let path = file("plain.hdf", &s.bytes());
     assert_eq!(answers(held(&path), None), answers(in_place(&path), None));
     // The size alone decides, by default: 20 MB is left in its file, so
     // truncating that file is seen.

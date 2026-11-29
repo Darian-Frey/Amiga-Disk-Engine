@@ -180,14 +180,14 @@ fn every_edit_works_on_larger_blocks_and_undoes() {
             s.undelete(back.block).unwrap();
             s.wipe(true, false).unwrap();
             assert!(
-                read(s.bytes(), name, "Box/moved.bin") == Some(data.clone()),
+                read(&s.bytes(), name, "Box/moved.bin") == Some(data.clone()),
                 "{name} at {block_size}"
             );
             assert_eq!(
-                read(s.bytes(), name, "gone").as_deref(),
+                read(&s.bytes(), name, "gone").as_deref(),
                 Some(&b"brief"[..])
             );
-            assert_eq!(faults(s.bytes(), name), Vec::<String>::new(), "{name}");
+            assert_eq!(faults(&s.bytes(), name), Vec::<String>::new(), "{name}");
         }
         // A partition added at another size, the last grown into the rest.
         s.add_partition_with(
@@ -202,8 +202,8 @@ fn every_edit_works_on_larger_blocks_and_undoes() {
         let root = s.root();
         s.add_file(root, b"kept", &data).unwrap();
         s.grow_partition("DH3", PartitionSize::Rest).unwrap();
-        assert!(read(s.bytes(), "DH3", "kept") == Some(data.clone()));
-        assert_eq!(faults(s.bytes(), "DH3"), Vec::<String>::new());
+        assert!(read(&s.bytes(), "DH3", "kept") == Some(data.clone()));
+        assert_eq!(faults(&s.bytes(), "DH3"), Vec::<String>::new());
         while s.undo() {}
         assert!(s.bytes() == bytes.as_slice(), "undone, at {block_size}");
     }
@@ -262,8 +262,8 @@ fn a_partition_whose_geometry_counts_in_its_own_blocks_grows() {
         (64, 12 * 2048, 1024)
     );
     assert_eq!(
-        read(s.bytes(), "DH0", "kept").as_deref(),
+        read(&s.bytes(), "DH0", "kept").as_deref(),
         Some(&b"before growing"[..])
     );
-    assert_eq!(faults(s.bytes(), "DH0"), Vec::<String>::new());
+    assert_eq!(faults(&s.bytes(), "DH0"), Vec::<String>::new());
 }

@@ -101,7 +101,7 @@ fn a_device_opens_with_its_partitions_and_edits_the_one_selected() {
     s.rename(s.entry("data.bin").unwrap(), b"renamed.bin")
         .unwrap();
 
-    let after = s.bytes();
+    let after = &*s.bytes();
     assert_eq!(
         read(after, "DH1", "Docs/note.txt").as_deref(),
         Some(&b"written into DH1"[..])
@@ -141,18 +141,18 @@ fn undo_is_the_devices_whichever_partition_is_selected() {
     assert!(s.bytes() == original.as_slice(), "the disk as it was");
     assert!(s.redo() && s.redo());
     assert_eq!(
-        read(s.bytes(), "DH0", "zero.txt").as_deref(),
+        read(&s.bytes(), "DH0", "zero.txt").as_deref(),
         Some(&b"in DH0"[..])
     );
     assert_eq!(
-        read(s.bytes(), "DH1", "one.txt").as_deref(),
+        read(&s.bytes(), "DH1", "one.txt").as_deref(),
         Some(&b"in DH1"[..])
     );
 
     // And DH0's state followed its undo: selecting it again, it edits.
     s.select_partition("0").unwrap();
     s.delete(s.entry("zero.txt").unwrap()).unwrap();
-    assert_eq!(read(s.bytes(), "DH0", "zero.txt"), None);
+    assert_eq!(read(&s.bytes(), "DH0", "zero.txt"), None);
 }
 
 #[test]
@@ -162,7 +162,7 @@ fn a_format_wipe_and_repair_stay_inside_their_partition() {
     s.select_partition("DH1").unwrap();
     s.wipe(true, true).unwrap();
     s.format(Some(b"Empty")).unwrap();
-    let after = s.bytes();
+    let after = &*s.bytes();
     let dh1 = extent(&original, "DH1");
     assert!(after[..dh1.start] == original[..dh1.start]);
     assert!(after[dh1.end..] == original[dh1.end..]);

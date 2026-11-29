@@ -561,17 +561,6 @@ pub fn examine_partition_returning(bytes: Vec<u8>, partition: Option<&str>) -> (
     examine_lent(bytes, partition, &mut HashSet::new())
 }
 
-/// [`examine_partition_returning`], and every block the directory tree
-/// reaches, numbered within the partition.
-pub(crate) fn examine_in_use_returning(
-    bytes: Vec<u8>,
-    partition: Option<&str>,
-) -> (Health, HashSet<u32>, Vec<u8>) {
-    let mut in_use = HashSet::new();
-    let (health, bytes) = examine_lent(bytes, partition, &mut in_use);
-    (health, in_use, bytes)
-}
-
 fn examine_lent(
     bytes: Vec<u8>,
     partition: Option<&str>,
@@ -625,6 +614,18 @@ fn examine_core(
 pub(crate) fn examine_in_place(bytes: &dyn ByteSource, partition: Option<&str>) -> Health {
     let inspection = crate::inspect::inspect_in_place(bytes);
     examine_body(inspection, bytes, partition, &mut HashSet::new())
+}
+
+/// [`examine_in_place`], and every block the directory tree reaches,
+/// numbered within the partition.
+pub(crate) fn examine_in_place_in_use(
+    bytes: &dyn ByteSource,
+    partition: Option<&str>,
+) -> (Health, HashSet<u32>) {
+    let inspection = crate::inspect::inspect_in_place(bytes);
+    let mut in_use = HashSet::new();
+    let health = examine_body(inspection, bytes, partition, &mut in_use);
+    (health, in_use)
 }
 
 /// Whether every byte is zero. Stops at the first that is not, which on a

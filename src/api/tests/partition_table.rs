@@ -111,11 +111,11 @@ fn a_partition_is_renamed_and_undo_puts_the_name_back() {
     let before = s.bytes().to_vec();
 
     s.rename_partition("dh1", "WORK").unwrap();
-    let names: Vec<String> = table(s.bytes()).into_iter().map(|p| p.0).collect();
+    let names: Vec<String> = table(&s.bytes()).into_iter().map(|p| p.0).collect();
     assert_eq!(names, ["DH0", "WORK"]);
     assert_eq!(s.partition(), Some("WORK"), "the selection follows it");
     assert_eq!(
-        read(s.bytes(), "WORK", "note").as_deref(),
+        read(&s.bytes(), "WORK", "note").as_deref(),
         Some(&b"kept"[..])
     );
     s.add_file(s.root(), b"after", b"still editable").unwrap();
@@ -127,7 +127,7 @@ fn a_partition_is_renamed_and_undo_puts_the_name_back() {
     );
     assert_eq!(s.partition(), Some("DH1"));
     assert!(s.redo());
-    assert_eq!(table(s.bytes())[1].0, "WORK");
+    assert_eq!(table(&s.bytes())[1].0, "WORK");
 
     // Refused: a name taken, ignoring case, or one AmigaDOS cannot mount.
     for bad in ["dh0", "A:B", "", "X/Y"] {
@@ -141,13 +141,13 @@ fn the_boot_flag_and_priority_are_set_and_cleared() {
     let mut s = session(disk(12, &["DH0:4", "DH1:rest"]));
     s.set_partition_boot("DH1", Some(-3)).unwrap();
     s.set_partition_boot("DH0", None).unwrap();
-    let parts = table(s.bytes());
+    let parts = table(&s.bytes());
     assert!(!parts[0].4 && parts[1].4);
     let image = Image::from_bytes(s.bytes().to_vec()).unwrap();
     let (raw, _) = image.partitions().unwrap();
     assert_eq!(raw[1].boot_priority, -3, "signed, as Kickstart reads it");
     for name in ["DH0", "DH1"] {
-        assert_eq!(warnings(s.bytes(), name), Vec::<String>::new());
+        assert_eq!(warnings(&s.bytes(), name), Vec::<String>::new());
     }
 }
 
@@ -160,7 +160,7 @@ fn a_deleted_partition_goes_with_its_volume_and_undo_brings_both_back() {
     let before = s.bytes().to_vec();
 
     s.delete_partition("DH1").unwrap();
-    let names: Vec<String> = table(s.bytes()).into_iter().map(|p| p.0).collect();
+    let names: Vec<String> = table(&s.bytes()).into_iter().map(|p| p.0).collect();
     assert_eq!(names, ["DH0", "DH2"]);
     assert_eq!(
         s.partition(),
@@ -168,16 +168,16 @@ fn a_deleted_partition_goes_with_its_volume_and_undo_brings_both_back() {
         "the selection stays where it was"
     );
     assert_eq!(
-        read(s.bytes(), "DH2", "keep").as_deref(),
+        read(&s.bytes(), "DH2", "keep").as_deref(),
         Some(&b"in DH2"[..])
     );
 
     // The first, then: the RDB's own list head moves.
     s.delete_partition("DH0").unwrap();
-    assert_eq!(table(s.bytes()).len(), 1);
+    assert_eq!(table(&s.bytes()).len(), 1);
     assert!(s.undo() && s.undo());
     assert!(s.bytes() == before.as_slice());
-    assert_eq!(table(s.bytes()).len(), 3);
+    assert_eq!(table(&s.bytes()).len(), 3);
 }
 
 #[test]
@@ -188,7 +188,7 @@ fn a_partition_is_added_in_unused_cylinders_formatted_and_editable() {
         .add_partition("DH1", PartitionSize::Rest, ofs(), Some("Data"))
         .unwrap();
     assert_eq!(index, 1);
-    let parts = table(s.bytes());
+    let parts = table(&s.bytes());
     assert_eq!(parts.len(), 2);
     let (name, first, blocks, dostype, bootable) = parts[1].clone();
     assert_eq!(name, "DH1");
@@ -197,9 +197,9 @@ fn a_partition_is_added_in_unused_cylinders_formatted_and_editable() {
     assert_eq!(dostype, 0x444F_5300);
     assert!(!bootable, "an added partition is not bootable");
     assert!(
-        warnings(s.bytes(), "DH1").is_empty(),
+        warnings(&s.bytes(), "DH1").is_empty(),
         "{:?}",
-        warnings(s.bytes(), "DH1")
+        warnings(&s.bytes(), "DH1")
     );
     let inspection = ade_core::inspect_bytes(s.bytes().to_vec());
     assert_eq!(
@@ -219,7 +219,7 @@ fn a_partition_is_added_in_unused_cylinders_formatted_and_editable() {
 #[test]
 fn an_added_partition_takes_the_first_gap_that_holds_it() {
     let mut s = session(disk(16, &["DH0:4", "DH1:4", "DH2:rest"]));
-    let dh1 = table(s.bytes())[1].clone();
+    let dh1 = table(&s.bytes())[1].clone();
     s.delete_partition("DH1").unwrap();
     // Too large for the gap: refused, saying how much there is.
     let refused = s
@@ -228,12 +228,15 @@ fn an_added_partition_takes_the_first_gap_that_holds_it() {
     assert!(refused.to_string().contains("largest is 4 MB"), "{refused}");
     s.add_partition("NEW", PartitionSize::Megabytes(4), ofs(), None)
         .unwrap();
-    let new = table(s.bytes()).into_iter().find(|p| p.0 == "NEW").unwrap();
+    let new = table(&s.bytes())
+        .into_iter()
+        .find(|p| p.0 == "NEW")
+        .unwrap();
     assert_eq!((new.1, new.2), (dh1.1, dh1.2), "exactly where DH1 was");
     assert!(
-        warnings(s.bytes(), "NEW").is_empty(),
+        warnings(&s.bytes(), "NEW").is_empty(),
         "{:?}",
-        warnings(s.bytes(), "NEW")
+        warnings(&s.bytes(), "NEW")
     );
 }
 
@@ -243,7 +246,7 @@ fn a_partition_reformatted_as_another_filesystem_changes_its_table_entry_too() {
     s.select_partition("DH1").unwrap();
     s.add_file(s.root(), b"gone", b"after the format").unwrap();
     s.format_as(Some(b"Fresh"), Some(ofs())).unwrap();
-    let parts = table(s.bytes());
+    let parts = table(&s.bytes());
     assert_eq!(parts[1].3, 0x444F_5300, "the table says OFS");
     let at = usize::try_from(parts[1].1).unwrap() * 512;
     assert_eq!(
@@ -251,16 +254,16 @@ fn a_partition_reformatted_as_another_filesystem_changes_its_table_entry_too() {
         b"DOS\0",
         "and so does the bootblock"
     );
-    assert_eq!(read(s.bytes(), "DH1", "gone"), None);
+    assert_eq!(read(&s.bytes(), "DH1", "gone"), None);
     assert!(
-        warnings(s.bytes(), "DH1").is_empty(),
+        warnings(&s.bytes(), "DH1").is_empty(),
         "{:?}",
-        warnings(s.bytes(), "DH1")
+        warnings(&s.bytes(), "DH1")
     );
     assert!(s.undo());
-    assert_eq!(table(s.bytes())[1].3, 0x444F_5303);
+    assert_eq!(table(&s.bytes())[1].3, 0x444F_5303);
     assert_eq!(
-        read(s.bytes(), "DH1", "gone").as_deref(),
+        read(&s.bytes(), "DH1", "gone").as_deref(),
         Some(&b"after the format"[..])
     );
 }
@@ -278,7 +281,7 @@ fn a_full_table_has_no_block_for_another_partition() {
     s.delete_partition("P10").unwrap();
     s.add_partition("MORE", PartitionSize::Megabytes(1), ofs(), None)
         .unwrap();
-    assert_eq!(table(s.bytes()).len(), 63);
+    assert_eq!(table(&s.bytes()).len(), 63);
 }
 
 #[test]
@@ -309,15 +312,15 @@ fn a_filesystem_stored_in_the_table_survives_an_added_partition() {
             "block {block} changed"
         );
     }
-    assert_eq!(table(s.bytes()).len(), 2);
+    assert_eq!(table(&s.bytes()).len(), 2);
     assert_eq!(
-        read(s.bytes(), "DH0", "startup").as_deref(),
+        read(&s.bytes(), "DH0", "startup").as_deref(),
         Some(&b"hello"[..])
     );
     assert!(
-        warnings(s.bytes(), "DH1").is_empty(),
+        warnings(&s.bytes(), "DH1").is_empty(),
         "{:?}",
-        warnings(s.bytes(), "DH1")
+        warnings(&s.bytes(), "DH1")
     );
 }
 
@@ -338,7 +341,7 @@ fn deleting_every_partition_leaves_a_table_to_add_to() {
         .unwrap();
     assert!(again.has_volume());
     again.make_dir(again.root(), b"Somewhere").unwrap();
-    assert_eq!(warnings(again.bytes(), "DH0"), Vec::<String>::new());
+    assert_eq!(warnings(&again.bytes(), "DH0"), Vec::<String>::new());
 }
 
 #[test]
@@ -363,8 +366,8 @@ fn renaming_a_partition_on_a_real_disk_changes_one_block() {
         .map(|(i, _)| i)
         .collect();
     assert_eq!(changed.len(), 1, "{changed:?}");
-    assert_eq!(table(s.bytes())[0].0, "SYS");
-    assert_eq!(warnings(s.bytes(), "SYS"), Vec::<String>::new());
+    assert_eq!(table(&s.bytes())[0].0, "SYS");
+    assert_eq!(warnings(&s.bytes(), "SYS"), Vec::<String>::new());
 }
 
 fn pattern(len: usize, seed: u8) -> Vec<u8> {
@@ -389,28 +392,28 @@ fn a_partition_grows_into_the_cylinders_after_it_and_its_files_with_it() {
         let old_root = s.root();
 
         s.grow_partition("DH0", PartitionSize::Rest).unwrap();
-        let parts = table(s.bytes());
+        let parts = table(&s.bytes());
         assert_eq!(
             parts[0].1 + parts[0].2,
             24 * 2048,
             "{kind}: to the end of the disk"
         );
         assert_eq!(
-            read(s.bytes(), "DH0", "top").as_deref(),
+            read(&s.bytes(), "DH0", "top").as_deref(),
             Some(&b"at the top"[..]),
             "{kind}"
         );
         assert!(
-            read(s.bytes(), "DH0", "Box/inner") == Some(inner.clone()),
+            read(&s.bytes(), "DH0", "Box/inner") == Some(inner.clone()),
             "{kind}"
         );
-        assert_eq!(warnings(s.bytes(), "DH0"), Vec::<String>::new(), "{kind}");
+        assert_eq!(warnings(&s.bytes(), "DH0"), Vec::<String>::new(), "{kind}");
         assert!(s.root() > old_root, "{kind}: the rootblock moved");
         // BUG-031: the long at BSIZE-8 is the root's cache on a dircache
         // volume, and the first bitmap page, as `Format` names it, on others.
         let at = (usize::try_from(parts[0].1).unwrap() + s.root() as usize) * 512;
         let long =
-            |offset: usize| ade_core::layers::endian::u32_at(s.bytes(), at + offset).unwrap();
+            |offset: usize| ade_core::layers::endian::u32_at(&s.bytes(), at + offset).unwrap();
         if kind.ends_with("-dc") {
             assert_ne!(long(512 - 8), long(512 - 196), "{kind}: its cache");
         } else {
@@ -420,8 +423,8 @@ fn a_partition_grows_into_the_cylinders_after_it_and_its_files_with_it() {
         // The grown volume takes files into its new blocks.
         let big = pattern(9_000_000, 9);
         s.add_file(s.root(), b"big", &big).unwrap();
-        assert!(read(s.bytes(), "DH0", "big") == Some(big), "{kind}");
-        assert_eq!(warnings(s.bytes(), "DH0"), Vec::<String>::new(), "{kind}");
+        assert!(read(&s.bytes(), "DH0", "big") == Some(big), "{kind}");
+        assert_eq!(warnings(&s.bytes(), "DH0"), Vec::<String>::new(), "{kind}");
         assert!(s.undo() && s.undo());
         assert!(
             s.bytes() == before.as_slice(),
@@ -444,11 +447,11 @@ fn a_root_that_left_bsize_8_empty_is_grown_with_it_still_empty() {
     let sum = ade_core::layers::block::checksum::normal_at(block, 0x14).unwrap();
     ade_core::layers::endian::put_u32(block, 0x14, sum).unwrap();
     let mut s = session(bytes);
-    assert_eq!(warnings(s.bytes(), "DH0"), Vec::<String>::new());
+    assert_eq!(warnings(&s.bytes(), "DH0"), Vec::<String>::new());
     s.grow_partition("DH0", PartitionSize::Rest).unwrap();
     let at = (first + s.root() as usize) * 512;
     assert_eq!(s.bytes()[at + 504..at + 508], [0, 0, 0, 0]);
-    assert_eq!(warnings(s.bytes(), "DH0"), Vec::<String>::new());
+    assert_eq!(warnings(&s.bytes(), "DH0"), Vec::<String>::new());
 }
 
 #[test]
@@ -457,10 +460,10 @@ fn a_blank_partition_grown_is_still_blank() {
     // so a grown volume with no files read as a game behind an empty one.
     for kind in ["ffs", "ofs", "ffs-dc"] {
         let mut s = session(disk(24, &[&format!("DH0:6:{kind}")]));
-        let first = usize::try_from(table(s.bytes())[0].1).unwrap();
+        let first = usize::try_from(table(&s.bytes())[0].1).unwrap();
         let old_root = s.root() as usize;
         s.grow_partition("DH0", PartitionSize::Rest).unwrap();
-        assert_eq!(warnings(s.bytes(), "DH0"), Vec::<String>::new(), "{kind}");
+        assert_eq!(warnings(&s.bytes(), "DH0"), Vec::<String>::new(), "{kind}");
         // 6 MB is 12,288 blocks: the root at 6144 and four pages after it —
         // after its cache, on a dircache volume, which stays the root's.
         let pages = old_root + 1 + usize::from(kind.ends_with("-dc"));
@@ -485,15 +488,15 @@ fn a_partition_grown_past_25_bitmap_pages_gets_an_extension_chain() {
     s.add_file(s.root(), b"kept", &data).unwrap();
     s.grow_partition("DH0", PartitionSize::Megabytes(120))
         .unwrap();
-    let parts = table(s.bytes());
+    let parts = table(&s.bytes());
     assert_eq!(parts[0].2, 120 * 2048);
     // 245,760 blocks need 61 bitmap pages: 25 from the rootblock, 36 listed
     // by one extension block.
     let at = (usize::try_from(parts[0].1).unwrap() + s.root() as usize) * 512;
-    let bm_ext = ade_core::layers::endian::u32_at(s.bytes(), at + 512 - 96).unwrap();
+    let bm_ext = ade_core::layers::endian::u32_at(&s.bytes(), at + 512 - 96).unwrap();
     assert_ne!(bm_ext, 0);
-    assert!(read(s.bytes(), "DH0", "kept") == Some(data));
-    assert_eq!(warnings(s.bytes(), "DH0"), Vec::<String>::new());
+    assert!(read(&s.bytes(), "DH0", "kept") == Some(data));
+    assert_eq!(warnings(&s.bytes(), "DH0"), Vec::<String>::new());
 }
 
 #[test]

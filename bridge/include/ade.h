@@ -867,6 +867,12 @@ void        ade_decoded_free(AdeDecoded *decoded);
  * was opened from, nor over any existing file this handle did not save. A
  * save is atomic: a temporary file beside the destination, then a rename.
  *
+ * An image past 16 MB is not held: it is read from its file, and what the
+ * handle keeps in memory is the blocks its edits wrote. Its file must then
+ * stay as it is while the handle edits it: a save that finds it changed since
+ * it was read writes nothing and returns ADE_REFUSED with a message, as
+ * ade_image_save_over does.
+ *
  * Plain ADF images, unpartitioned hardfiles and partitioned hard disks can be
  * edited. Anything else is ADE_REFUSED with the reason. So is a partitioned
  * disk whose partition table is not sound — a checksum that fails, partitions

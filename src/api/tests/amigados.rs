@@ -468,7 +468,7 @@ fn amigados_finds_and_reads_what_ade_writes_by_name() {
         // Long enough to need an extension block on OFS: 72 data blocks.
         let data = pattern(40_000 + drive * 777, flags);
         s.add_file(folder, b"f\xfcr.bin", &data).unwrap();
-        disks.push(floppy(&dir, &format!("{label}.adf"), s.bytes()));
+        disks.push(floppy(&dir, &format!("{label}.adf"), &s.bytes()));
         wanted.push((label, data));
     }
 
@@ -582,7 +582,7 @@ fn amigados_writes_into_every_directory_ade_makes_on_a_dircache_disk() {
     s.delete(file).unwrap();
     let dir = scratch("cached");
 
-    let disk = floppy(&dir, "cached.adf", s.bytes());
+    let disk = floppy(&dir, "cached.adf", &s.bytes());
 
     let data = pattern(5_000, 3);
     let commands = "C:Copy SYS:in/data.bin Cached:top.bin\n\
@@ -838,7 +838,7 @@ fn hard_links_ade_makes_are_ones_amigados_reads_and_deletes() {
         s.make_link(sub, root, b"dirlink").unwrap();
         // Made last, so the newest: the one AmigaDOS promotes.
         s.make_link(file, root, b"l\xefnk.bin").unwrap();
-        disks.push(floppy(&dir, &format!("{label}.adf"), s.bytes()));
+        disks.push(floppy(&dir, &format!("{label}.adf"), &s.bytes()));
     }
     let paths: Vec<&Path> = disks.iter().map(PathBuf::as_path).collect();
     let mut commands = String::new();
@@ -1787,7 +1787,7 @@ fn amigados_and_ade_read_and_write_each_others_larger_blocks() {
         s.select_partition(name).unwrap();
         if volume != "Fmt" {
             assert!(
-                read_in_partition(s.bytes(), name, "Box/big.bin") == Some(big.clone()),
+                read_in_partition(&s.bytes(), name, "Box/big.bin") == Some(big.clone()),
                 "{volume}"
             );
             let gone = s

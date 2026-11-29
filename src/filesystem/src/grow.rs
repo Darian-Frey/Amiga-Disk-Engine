@@ -21,7 +21,7 @@
 
 use std::collections::HashSet;
 
-use ade_block::{Geometry, checksum};
+use ade_block::{BlockSource, Geometry, checksum};
 use ade_endian::{put_u32, u32_at};
 
 use crate::bitmap::Bitmap;
@@ -74,6 +74,25 @@ pub fn grow_writes<S: std::hash::BuildHasher>(
     new: Geometry,
     in_use: &HashSet<u32, S>,
 ) -> Result<Writes, GrowError> {
+    let source = crate::edit::Slice {
+        image,
+        geometry: new,
+    };
+    grow_writes_over(&source, old, new, in_use)
+}
+
+/// [`grow_writes`], reading the partition's blocks from `image`, numbered by
+/// `new`, rather than from a slice of its bytes — so an image left in its
+/// file grows without being held (ROADMAP §Scale).
+///
+/// # Errors
+/// As [`grow_writes`].
+pub fn grow_writes_over<S: std::hash::BuildHasher>(
+    image: &dyn BlockSource,
+    old: Geometry,
+    new: Geometry,
+    in_use: &HashSet<u32, S>,
+) -> Result<Writes, GrowError> {
     if new.total_blocks() <= old.total_blocks()
         || old.block_size() != new.block_size()
         || old.reserved() != new.reserved()
@@ -88,10 +107,7 @@ pub fn grow_writes<S: std::hash::BuildHasher>(
     let root_raw = read(image, root, bsize)?;
     let rootblock = crate::rootblock::Rootblock::parse(&root_raw)
         .map_err(|e| GrowError::Unreadable(format!("the rootblock: {e}")))?;
-    let old_bytes = image
-        .get(..usize::try_from(old.total_bytes()).unwrap_or(0))
-        .unwrap_or(&[]);
-    let bitmap = Bitmap::read(&crate::edit::Draft::new(old_bytes, old), &old, &rootblock)
+    let bitmap = Bitmap::read(&crate::edit::Draft::borrowing(image, old), &old, &rootblock)
         .map_err(|e| GrowError::Unreadable(format!("the bitmap: {e}")))?;
     if bitmap.incomplete || !bitmap.bad_checksums.is_empty() {
         return Err(GrowError::Unreadable(
@@ -142,12 +158,11 @@ pub fn grow_writes<S: std::hash::BuildHasher>(
 }
 
 /// A block of `image`.
-fn read(image: &[u8], b: u32, bsize: usize) -> Result<Vec<u8>, GrowError> {
-    let at = (b as usize).saturating_mul(bsize);
-    image
-        .get(at..at.saturating_add(bsize))
-        .map(<[u8]>::to_vec)
-        .ok_or_else(|| GrowError::Unreadable(format!("block {b} is past the volume")))
+fn read(image: &dyn BlockSource, b: u32, bsize: usize) -> Result<Vec<u8>, GrowError> {
+    let mut raw = vec![0u8; bsize];
+    ade_block::read_at(image, ade_block::BlockIndex(u64::from(b)), &mut raw)
+        .map_err(|_| GrowError::Unreadable(format!("block {b} is past the volume")))?;
+    Ok(raw)
 }
 
 /// Blocks per bitmap page: every long but the checksum, 32 bits each.
@@ -257,7 +272,7 @@ fn moved_root(
 /// Point whatever names the root as its parent at `moved`: each entry in its
 /// hash chains, and each block of its directory cache from `first_cache`.
 fn reparent(
-    image: &[u8],
+    image: &dyn BlockSource,
     new: Geometry,
     root: &[u8],
     first_cache: u32,

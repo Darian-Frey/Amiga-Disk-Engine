@@ -92,14 +92,14 @@ fn a_100_mb_hardfile_has_a_bitmap_chain_and_takes_every_edit() {
         let dir = s.make_dir(root, b"Dir").unwrap();
         let file = s.add_file(dir, b"big.bin", &big).unwrap();
         s.make_link(file, root, b"link.bin").unwrap();
-        assert!(read(s.bytes(), "link.bin") == big, "DOS\\{flags}");
+        assert!(read(&s.bytes(), "link.bin") == big, "DOS\\{flags}");
         let gone = s.add_file(root, b"gone.bin", &pattern(5_000, 9)).unwrap();
         s.delete(gone).unwrap();
         s.undelete(gone).unwrap();
         assert!(
-            faults(s.bytes()).is_empty(),
+            faults(&s.bytes()).is_empty(),
             "DOS\\{flags}: {:?}",
-            faults(s.bytes())
+            faults(&s.bytes())
         );
 
         // Repair finds nothing to do on a sound chained bitmap — it once
@@ -111,14 +111,14 @@ fn a_100_mb_hardfile_has_a_bitmap_chain_and_takes_every_edit() {
         );
         s.wipe(true, true).unwrap();
         assert!(
-            read(s.bytes(), "Dir/big.bin") == big,
+            read(&s.bytes(), "Dir/big.bin") == big,
             "DOS\\{flags}: a wipe keeps files"
         );
         s.format(None).unwrap();
         assert!(
-            faults(s.bytes()).is_empty(),
+            faults(&s.bytes()).is_empty(),
             "DOS\\{flags}: {:?}",
-            faults(s.bytes())
+            faults(&s.bytes())
         );
     }
 }

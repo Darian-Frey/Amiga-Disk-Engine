@@ -16,6 +16,7 @@
 use std::collections::HashMap;
 
 use ade_block::Geometry;
+use ade_container::bytes::ByteSource;
 use ade_filesystem::dostype::Dostype;
 use ade_filesystem::edit::{Draft, Writes};
 use ade_filesystem::rdb::{self, END_OF_LIST, NewPartition, Partition, RigidDiskBlock};
@@ -83,7 +84,7 @@ fn cylinder_blocks(rdb: &RigidDiskBlock) -> Result<u32, EditError> {
 impl Session {
     /// The image as a run of 512-byte blocks, as the RDB addresses it.
     fn device_geometry(&self) -> Result<Geometry, EditError> {
-        let blocks = u32::try_from(self.bytes.len() / 512)
+        let blocks = u32::try_from(self.store.len() / 512)
             .map_err(|_| refuse("the disk is too large to address"))?;
         Geometry::new(blocks, 1, 1, 512, 2).map_err(|e| refuse(e.to_string()))
     }
@@ -93,7 +94,8 @@ impl Session {
             return Err(refuse("this image has no partition table"));
         }
         let geometry = self.device_geometry()?;
-        let view = Draft::new(&self.bytes, geometry);
+        let region = self.store.region(0, geometry);
+        let view = Draft::borrowing(&region, geometry);
         let rdb = RigidDiskBlock::find(&view, &geometry)
             .map_err(EditError::Lookup)?
             .ok_or_else(|| refuse("this image has no partition table"))?;
@@ -109,11 +111,15 @@ impl Session {
 
     /// A copy of device block `block`.
     fn device_block(&self, block: u32) -> Result<Vec<u8>, EditError> {
-        let at = (block as usize).saturating_mul(512);
-        self.bytes
-            .get(at..at.saturating_add(512))
-            .map(<[u8]>::to_vec)
-            .ok_or_else(|| refuse(format!("block {block} is past the end of the disk")))
+        let mut raw = vec![0u8; 512];
+        if self
+            .store
+            .read_at(u64::from(block).saturating_mul(512), &mut raw)
+        {
+            Ok(raw)
+        } else {
+            Err(refuse(format!("block {block} is past the end of the disk")))
+        }
     }
 
     /// The partition `wanted` names — by drive name, ignoring case, or by
@@ -389,7 +395,7 @@ impl Session {
                 u64::from(table.rdb.hi_cylinder)
                     .saturating_add(1)
                     .saturating_mul(rdb_per),
-                (self.bytes.len() as u64) / 512,
+                self.store.len() / 512,
             ])
             .min()
             .unwrap_or(end);
@@ -463,12 +469,11 @@ impl Session {
         .map_err(|_| refuse("that is past what a volume can address"))?;
         let new = Geometry::new(blocks, 1, 1, part.block_size, part.reserved)
             .map_err(|e| refuse(e.to_string()))?;
-        let span = usize::try_from(new.total_bytes()).unwrap_or(usize::MAX);
-        let volume = self
-            .bytes
-            .get(self.offset..self.offset.saturating_add(span))
-            .ok_or_else(|| refuse("the grown partition is past the end of the disk"))?;
-        let grown = ade_filesystem::grow::grow_writes(volume, self.geometry, new, &in_use)
+        if (self.offset as u64).saturating_add(new.total_bytes()) > self.store.len() {
+            return Err(refuse("the grown partition is past the end of the disk"));
+        }
+        let volume = self.store.region(self.offset as u64, new);
+        let grown = ade_filesystem::grow::grow_writes_over(&volume, self.geometry, new, &in_use)
             .map_err(|e| refuse(format!("{name}: {e}")))?;
 
         let start = u32::try_from(part.first_block()).unwrap_or(u32::MAX);
@@ -591,8 +596,12 @@ impl Session {
             )
             .map_err(|e| EditError::Io(std::io::Error::other(e.to_string())))?;
             let at = start.saturating_add(b);
-            let offset = (at as usize).saturating_mul(512);
-            if self.bytes.get(offset..offset.saturating_add(512)) != Some(raw.as_slice()) {
+            let mut there = vec![0u8; 512];
+            if !self
+                .store
+                .read_at(u64::from(at).saturating_mul(512), &mut there)
+                || there != raw
+            {
                 writes.insert(at, raw.clone());
             }
         }
@@ -614,7 +623,8 @@ impl Session {
         let rdb = &table.rdb;
         let per64 = u64::from(per.max(1));
         let disk_cylinders = u32::try_from(
-            (self.bytes.len() as u64)
+            self.store
+                .len()
                 .checked_div(512u64.saturating_mul(per64))
                 .unwrap_or(0),
         )
@@ -705,17 +715,13 @@ impl Session {
         fresh: Option<&str>,
         prefer: Option<&str>,
     ) -> Result<(), EditError> {
-        let mut step = Step::make(&mut self.bytes, writes, 512, (0, 0));
+        let mut step = Step::make(&mut self.store, writes, 512, (0, 0));
         step.areas.clear();
         step.table = true;
-        let (inspection, bytes) =
-            crate::inspect::inspect_returning(std::mem::take(&mut self.bytes));
-        self.bytes = bytes;
-        let mut faults = table_faults(&inspection, self.bytes.len() as u64);
+        let inspection = crate::inspect::inspect_in_place(&self.store);
+        let mut faults = table_faults(&inspection, self.store.len());
         if let Some(name) = fresh {
-            let (report, bytes) =
-                health::examine_partition_returning(std::mem::take(&mut self.bytes), Some(name));
-            self.bytes = bytes;
+            let report = health::examine_in_place(&self.store, Some(name));
             if report.examined.is_none() {
                 faults.push(format!(
                     "{name} holds no volume ADE can mount once formatted"
@@ -733,7 +739,7 @@ impl Session {
             );
         }
         if !faults.is_empty() {
-            step.apply(&mut self.bytes);
+            step.apply(&mut self.store);
             return Err(EditError::WouldDamage(faults));
         }
         match self.undo.last_mut() {
@@ -755,9 +761,7 @@ impl Session {
     /// goes to `prefer` if it holds a volume, else to the first that does,
     /// else to none.
     pub(super) fn rebuild_areas(&mut self, prefer: Option<&str>) {
-        let (inspection, bytes) =
-            crate::inspect::inspect_returning(std::mem::take(&mut self.bytes));
-        self.bytes = bytes;
+        let inspection = crate::inspect::inspect_in_place(&self.store);
         let mut areas = device_areas(&inspection);
         let live = self.state();
         let old = std::mem::take(&mut self.areas);

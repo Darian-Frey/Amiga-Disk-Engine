@@ -87,9 +87,12 @@ fn everything_ade_deletes_comes_back_as_it_was() {
                 .unwrap_or_else(|e| panic!("DOS\\{flags}: block {block}: {e}"));
         }
 
-        assert!(read(s.bytes(), "small.bin") == small, "DOS\\{flags}");
-        assert!(read(s.bytes(), "big.bin") == big, "DOS\\{flags}");
-        assert!(read(s.bytes(), "Drawer/inner.bin") == inner, "DOS\\{flags}");
+        assert!(read(&s.bytes(), "small.bin") == small, "DOS\\{flags}");
+        assert!(read(&s.bytes(), "big.bin") == big, "DOS\\{flags}");
+        assert!(
+            read(&s.bytes(), "Drawer/inner.bin") == inner,
+            "DOS\\{flags}"
+        );
         let health = ade_core::health::examine(s.bytes().to_vec());
         assert!(health.is_sound(), "DOS\\{flags}: {:?}", health.findings);
         // The bitmap is exactly as it was: the same blocks in use.
@@ -98,7 +101,7 @@ fn everything_ade_deletes_comes_back_as_it_was() {
             bytes[at as usize * 512 + 4..at as usize * 512 + 512].to_vec()
         };
         assert_eq!(
-            bitmap(s.bytes()),
+            bitmap(&s.bytes()),
             bitmap(&before),
             "DOS\\{flags}: the bitmap"
         );

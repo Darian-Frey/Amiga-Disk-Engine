@@ -26,6 +26,7 @@ pub mod project;
 pub mod reshape;
 pub mod scan;
 pub mod specs;
+mod store;
 pub mod unpack;
 
 pub use assemble::{Assembly, assemble};

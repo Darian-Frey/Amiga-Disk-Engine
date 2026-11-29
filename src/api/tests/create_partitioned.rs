@@ -149,9 +149,9 @@ fn a_disk_create_partitions_is_one_an_edit_session_opens_and_edits() {
     }
     for name in ["DH0", "DH1"] {
         assert!(
-            warnings(s.bytes(), name).is_empty(),
+            warnings(&s.bytes(), name).is_empty(),
             "{name}: {:?}",
-            warnings(s.bytes(), name)
+            warnings(&s.bytes(), name)
         );
     }
 }

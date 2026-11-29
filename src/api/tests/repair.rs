@@ -267,7 +267,7 @@ fn a_misfiled_entry_goes_back_to_its_slot_and_adflib_opens_it() {
             s.bytes() == original.as_slice(),
             "DOS\\{flags}: the disk as it was"
         );
-        if let Some(after) = adflib_read(s.bytes(), "hello.txt", "after") {
+        if let Some(after) = adflib_read(&s.bytes(), "hello.txt", "after") {
             assert!(unadf_before.is_none(), "ADFlib could not open it before");
             assert_eq!(after, vec![7u8; 3000]);
         }
@@ -471,7 +471,7 @@ fn corpus_disks_repair_and_take_a_full_write_without_losing_a_file() {
 
         // A repair changes no file.
         let ours = complete_files(&before);
-        let after = complete_files(s.bytes());
+        let after = complete_files(&s.bytes());
         for (p, data) in &ours {
             assert!(
                 after.get(p) == Some(data),
@@ -497,7 +497,7 @@ fn corpus_disks_repair_and_take_a_full_write_without_losing_a_file() {
             continue;
         }
         filled += 1;
-        let after = complete_files(s.bytes());
+        let after = complete_files(&s.bytes());
         for (p, data) in &ours {
             assert!(
                 after.get(p) == Some(data),
@@ -506,7 +506,7 @@ fn corpus_disks_repair_and_take_a_full_write_without_losing_a_file() {
             );
         }
         let Some(theirs) = theirs else { continue };
-        let Some(now) = adflib_files(s.bytes(), &scratch) else {
+        let Some(now) = adflib_files(&s.bytes(), &scratch) else {
             panic!(
                 "{}: ADFlib read it before the fill and not after",
                 path.display()

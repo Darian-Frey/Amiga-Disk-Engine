@@ -1284,7 +1284,7 @@ pub type Writes = BTreeMap<u32, Vec<u8>>;
 /// to make them: an edit session saves the blocks they replace first, which
 /// is both its rollback and its Undo (D-024 part 7, IMP-023).
 pub struct Draft<'a> {
-    image: &'a [u8],
+    image: Box<dyn BlockSource + 'a>,
     geometry: Geometry,
     writes: Writes,
 }
@@ -1293,11 +1293,25 @@ impl<'a> Draft<'a> {
     /// A draft of `image`, nothing yet written.
     #[must_use]
     pub fn new(image: &'a [u8], geometry: Geometry) -> Self {
+        Self::over(Box::new(Slice { image, geometry }), geometry)
+    }
+
+    /// A draft of blocks read from `image` rather than a slice — an image
+    /// left in its file, say, with changes laid over it — numbered by
+    /// `geometry`, whatever geometry the source itself has.
+    #[must_use]
+    pub fn over(image: Box<dyn BlockSource + 'a>, geometry: Geometry) -> Self {
         Self {
             image,
             geometry,
             writes: BTreeMap::new(),
         }
+    }
+
+    /// [`Self::over`] a source borrowed rather than given.
+    #[must_use]
+    pub fn borrowing(image: &'a dyn BlockSource, geometry: Geometry) -> Self {
+        Self::over(Box::new(Borrowed(image)), geometry)
     }
 
     /// The writes planned, block number to new contents.
@@ -1331,11 +1345,20 @@ impl BlockSource for Draft<'_> {
             out.copy_from_slice(raw);
             return Ok(());
         }
-        Slice {
-            image: self.image,
-            geometry: self.geometry,
-        }
-        .read_block(block, out)
+        self.image.read_block(block, out)
+    }
+}
+
+/// A block source lent to a [`Draft`].
+struct Borrowed<'a>(&'a dyn BlockSource);
+
+impl BlockSource for Borrowed<'_> {
+    fn geometry(&self) -> &Geometry {
+        self.0.geometry()
+    }
+
+    fn read_block(&self, block: ValidBlock, out: &mut [u8]) -> Result<(), BlockError> {
+        self.0.read_block(block, out)
     }
 }
 

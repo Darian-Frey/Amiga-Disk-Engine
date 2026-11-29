@@ -171,21 +171,21 @@ fn a_file_and_a_folder_move_on_every_filesystem_and_adflib_finds_them() {
 
         s.move_entry(file, to).unwrap();
         s.move_entry(inner, to).unwrap();
-        assert_eq!(warnings(s.bytes()), Vec::<String>::new(), "DOS\\{flags}");
+        assert_eq!(warnings(&s.bytes()), Vec::<String>::new(), "DOS\\{flags}");
 
-        let files = ade_files(s.bytes());
+        let files = ade_files(&s.bytes());
         assert_eq!(files["To/résumé"], data, "DOS\\{flags}");
         assert_eq!(files["To/Inner/deep"], b"deep data");
         assert!(!files.keys().any(|k| k.starts_with("From/")), "{files:?}");
         if oracle() {
             assert_eq!(
-                adflib_read(s.bytes(), "To/Inner/deep").as_deref(),
+                adflib_read(&s.bytes(), "To/Inner/deep").as_deref(),
                 Some(&b"deep data"[..]),
                 "DOS\\{flags}: ADFlib finds the moved folder's file by name"
             );
             // ADFlib writes the name's Latin-1 bytes as they are, which a
             // UTF-8 path reads back lossily.
-            let theirs = adflib_files(s.bytes(), &scratch("move")).unwrap();
+            let theirs = adflib_files(&s.bytes(), &scratch("move")).unwrap();
             assert!(
                 theirs.get("To/r\u{FFFD}sum\u{FFFD}") == Some(&data),
                 "DOS\\{flags}: ADFlib has {:?}",
@@ -247,7 +247,7 @@ fn a_format_in_place_empties_the_disk_and_leaves_its_blocks_to_be_carved() {
         s.add_file(dir, b"inner", b"x").unwrap();
 
         s.format(None).unwrap();
-        assert_eq!(warnings(s.bytes()), Vec::<String>::new(), "DOS\\{flags}");
+        assert_eq!(warnings(&s.bytes()), Vec::<String>::new(), "DOS\\{flags}");
         let image = ade_core::Image::from_bytes(s.bytes().to_vec()).unwrap();
         let volume = image.volume().unwrap();
         assert_eq!(volume.rootblock().name, b"Suite", "the name is kept");
@@ -258,13 +258,13 @@ fn a_format_in_place_empties_the_disk_and_leaves_its_blocks_to_be_carved() {
         assert_eq!(volume.list(volume.root()).unwrap().entries.len(), 0);
         if oracle() {
             assert_eq!(
-                adflib_files(s.bytes(), &scratch("fmt")),
+                adflib_files(&s.bytes(), &scratch("fmt")),
                 Some(BTreeMap::new())
             );
         }
         // Quick, as AmigaDOS's is: the old file is still there to carve. OFS
         // proves its blocks; FFS can only offer the header.
-        let found = carved(s.bytes());
+        let found = carved(&s.bytes());
         let keepsake = found
             .iter()
             .find(|(name, _)| name == "keepsake")
@@ -273,7 +273,7 @@ fn a_format_in_place_empties_the_disk_and_leaves_its_blocks_to_be_carved() {
             assert_eq!(keepsake.1.as_deref(), Some(&data[..]));
         }
         assert!(s.undo());
-        assert_eq!(ade_files(s.bytes())["keepsake"], data);
+        assert_eq!(ade_files(&s.bytes())["keepsake"], data);
     }
 }
 
@@ -301,7 +301,7 @@ fn a_format_takes_a_new_name_and_mends_a_disk_nothing_else_would_edit() {
     s.set_clock(Some(WHEN));
     assert!(matches!(s.make_dir(root, b"x"), Err(EditError::Unsound(_))));
     s.format(Some(b"Fresh")).unwrap();
-    assert_eq!(warnings(s.bytes()), Vec::<String>::new());
+    assert_eq!(warnings(&s.bytes()), Vec::<String>::new());
     let image = ade_core::Image::from_bytes(s.bytes().to_vec()).unwrap();
     assert_eq!(image.volume().unwrap().rootblock().name, b"Fresh");
     s.make_dir(root, b"x").unwrap();
@@ -350,12 +350,12 @@ fn wiping_slack_zeroes_file_tails_and_changes_no_file() {
         let wiped = s.wipe(true, false).unwrap().slack.unwrap();
         assert_eq!(wiped.blocks, 2, "DOS\\{flags}: {wiped:?}");
         assert!(wiped.skipped.is_empty(), "{wiped:?}");
-        assert_eq!(ade_files(s.bytes()), files, "DOS\\{flags}");
-        assert_eq!(warnings(s.bytes()), Vec::<String>::new());
+        assert_eq!(ade_files(&s.bytes()), files, "DOS\\{flags}");
+        assert_eq!(warnings(&s.bytes()), Vec::<String>::new());
         assert!(!s.bytes().contains(&0xAA) || s.bytes().windows(4).all(|w| w != [0xAA; 4]));
         if oracle() {
             assert_eq!(
-                adflib_files(s.bytes(), &scratch("slack")).unwrap(),
+                adflib_files(&s.bytes(), &scratch("slack")).unwrap(),
                 files,
                 "DOS\\{flags}"
             );
@@ -375,13 +375,13 @@ fn wiping_free_space_destroys_what_a_deleted_file_left_and_nothing_else() {
         let gone = s.add_file(root, b"gone", &pattern(3000, 5)).unwrap();
         s.delete(gone).unwrap();
         // Deleted, but still there to carve.
-        assert!(carved(s.bytes()).iter().any(|(name, _)| name == "gone"));
+        assert!(carved(&s.bytes()).iter().any(|(name, _)| name == "gone"));
 
         let wiped = s.wipe(false, true).unwrap().free.unwrap();
         assert!(wiped.blocks >= 7, "DOS\\{flags}: {wiped:?}");
-        assert_eq!(ade_files(s.bytes())["kept"], kept);
-        assert_eq!(warnings(s.bytes()), Vec::<String>::new());
-        let after = carved(s.bytes());
+        assert_eq!(ade_files(&s.bytes())["kept"], kept);
+        assert_eq!(warnings(&s.bytes()), Vec::<String>::new());
+        let after = carved(&s.bytes());
         assert!(!after.iter().any(|(name, _)| name == "gone"), "{after:?}");
         assert_eq!(s.wipe(false, true).unwrap().free.unwrap().blocks, 0);
     }
@@ -463,7 +463,7 @@ fn corpus_disks_wipe_without_changing_a_file() {
                     .or_default() += 1;
             }
         }
-        let after = ade_files(s.bytes());
+        let after = ade_files(&s.bytes());
         for (p, data) in &ours {
             assert!(
                 after.get(p) == Some(data),
@@ -472,7 +472,7 @@ fn corpus_disks_wipe_without_changing_a_file() {
             );
         }
         let Some(theirs) = theirs else { continue };
-        let Some(now) = adflib_files(s.bytes(), &scratch("corpus-after")) else {
+        let Some(now) = adflib_files(&s.bytes(), &scratch("corpus-after")) else {
             panic!(
                 "{}: ADFlib read it before the wipe and not after",
                 path.display()
@@ -512,7 +512,7 @@ fn corpus_files_move_into_a_new_folder_and_adflib_finds_them_there() {
         };
         // The first root file ADE reads in full with a plain ASCII name, so
         // ADFlib can be asked for it by name on the command line.
-        let files = ade_files(s.bytes());
+        let files = ade_files(&s.bytes());
         let Some((name, data)) = files.iter().find(|(p, _)| {
             !p.contains('/')
                 && !p.starts_with('-')
@@ -552,11 +552,11 @@ fn corpus_files_move_into_a_new_folder_and_adflib_finds_them_there() {
         moved += 1;
         let target = format!("ADE-moved/{name}");
         assert!(
-            ade_files(s.bytes()).get(&target) == Some(data),
+            ade_files(&s.bytes()).get(&target) == Some(data),
             "{}: {target}",
             path.display()
         );
-        if use_oracle && let Some(theirs) = adflib_read(s.bytes(), &target) {
+        if use_oracle && let Some(theirs) = adflib_read(&s.bytes(), &target) {
             assert!(
                 theirs == *data,
                 "{}: ADFlib reads {target} differently",

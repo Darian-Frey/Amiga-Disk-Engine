@@ -219,7 +219,7 @@ fn a_volume_goes_into_an_existing_disk_and_nothing_else_moves() {
             None,
         )
         .unwrap();
-        assert!(slice(s.bytes(), "DH2") == bytes);
+        assert!(slice(&s.bytes(), "DH2") == bytes);
         // One step each.
         assert!(s.undo());
         assert!(s.undo());
@@ -245,7 +245,7 @@ fn an_imported_partition_overwrites_what_a_deleted_one_left() {
     fs::write(&source, &bytes).unwrap();
     let mut s = Session::from_bytes(device).unwrap();
     s.import_partition("DH2", &source).unwrap();
-    assert!(slice(s.bytes(), "DH2") == bytes);
+    assert!(slice(&s.bytes(), "DH2") == bytes);
     let _ = fs::remove_dir_all(&dir);
 }
 

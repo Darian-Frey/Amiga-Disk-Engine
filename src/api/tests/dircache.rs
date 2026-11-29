@@ -387,22 +387,22 @@ fn every_directory_ade_makes_has_a_cache_and_keeps_it_when_emptied() {
             })
         };
         assert_eq!(
-            chains(s.bytes()),
+            chains(&s.bytes()),
             [(1, 1), (1, 0)],
             "DOS\\{flags}: a new directory's cache"
         );
 
         let file = s.add_file(dir, b"only", b"one entry").unwrap();
-        assert_eq!(chains(s.bytes()), [(1, 1), (1, 1)]);
+        assert_eq!(chains(&s.bytes()), [(1, 1), (1, 1)]);
         s.delete(file).unwrap();
         assert_eq!(
-            chains(s.bytes()),
+            chains(&s.bytes()),
             [(1, 1), (1, 0)],
             "DOS\\{flags}: emptied, still a block"
         );
         s.delete(dir).unwrap();
         assert_eq!(
-            chains(s.bytes())[0],
+            chains(&s.bytes())[0],
             (1, 0),
             "DOS\\{flags}: the root keeps its own when its last entry goes"
         );

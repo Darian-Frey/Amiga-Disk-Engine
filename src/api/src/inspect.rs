@@ -1277,15 +1277,14 @@ pub fn entry_to_json_hashed(entry: &Entry, path: &[Vec<u8>], sha1: Option<&str>)
 /// are ADE's reconstruction rather than the file, or a partitioned device,
 /// whose volumes are windows onto it. The write suite (D-018) uses this to
 /// decide what it can edit and save back in the same form.
-pub(crate) fn plain_volume_geometry(bytes: &[u8]) -> Option<(Kind, Geometry)> {
-    let size = bytes.len() as u64;
-    let head = bytes.get(..HEAD_BYTES.min(bytes.len())).unwrap_or(&[]);
-    let kind = sniff(head, size).kind;
+pub(crate) fn plain_volume_geometry(bytes: &dyn ByteSource) -> Option<(Kind, Geometry)> {
+    let size = bytes.size();
+    let kind = sniff(&head_of(bytes), size).kind;
     if !matches!(kind, Kind::Adf { .. } | Kind::Hardfile) {
         return None;
     }
     let geometry = geometry_for(kind, size)?.ok()?;
-    Some((kind, volume_geometry(&bytes, geometry)))
+    Some((kind, volume_geometry(bytes, geometry)))
 }
 
 /// The geometry to mount a detected container with, if ADE can mount it.
@@ -1391,6 +1390,9 @@ enum Backing {
     Memory(RawImage),
     /// The image's file, read a block at a time.
     File(FileSource),
+    /// An edit session's image as it stood: its file, with the blocks its
+    /// edits had written (ROADMAP §Scale).
+    Store(crate::store::Blocks),
 }
 
 impl Backing {
@@ -1399,6 +1401,7 @@ impl Backing {
         match self {
             Self::Memory(raw) => raw,
             Self::File(file) => file,
+            Self::Store(blocks) => blocks,
         }
     }
 }
@@ -1474,6 +1477,28 @@ impl Image {
         let file = FileSource::open(path, geometry).map_err(InspectionError::Io)?;
         Ok(Self {
             backing: Backing::File(file),
+        })
+    }
+
+    /// Browse an edit session's image as it stands, read where it is.
+    ///
+    /// # Errors
+    /// As [`Self::open`].
+    pub(crate) fn from_store(store: crate::store::Store) -> Result<Self, InspectionError> {
+        let size = store.len();
+        let kind = sniff(&head_of(&store), size).kind;
+        if let Some(bytes) = store.held_bytes() {
+            if !reads_in_place(kind) {
+                return Self::from_bytes(bytes.to_vec());
+            }
+        }
+        let geometry = geometry_for(kind, size)
+            .ok_or(InspectionError::Geometry(GeometryError::ZeroDimension))?
+            .map_err(InspectionError::Geometry)?;
+        // The volume may be smaller than the file it sits in (BUG-009).
+        let geometry = volume_geometry(&store, geometry);
+        Ok(Self {
+            backing: Backing::Store(crate::store::Blocks { store, geometry }),
         })
     }
 
