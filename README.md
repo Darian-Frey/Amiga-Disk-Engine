@@ -1,7 +1,7 @@
 > **Status:** Active
 > **Provenance:** Claude (primary auditor / initial scaffolding, 2026-08-21)
-> **Last reviewed:** 2026-08-28
-> **Why this status:** ADE reads, verifies, catalogues and converts real images from a CLI, a C ABI and a Qt6 GUI, measured against a 4652-image corpus. What remains in every phase is blocked on material or hardware rather than on effort — DMS files, a Greaseweazle board, disks with a deleted-file history — so progress is now paced by what can be obtained rather than by what can be written.
+> **Last reviewed:** 2026-11-29
+> **Why this status:** ADE reads, verifies, catalogues, converts and writes real floppy and hard-disk images from a CLI, a C ABI and a Qt6 GUI, measured against a 4652-image corpus and checked by AmigaDOS itself in an emulator. Hard disks are first-class as of 2026-11-29 (Phase 6, F-038): partitioned or not, up to 4 GB, with partition tables created and edited. What remains in the other phases is blocked on material or hardware rather than on effort — DMS files, a Greaseweazle board, protected originals — so progress there is paced by what can be obtained rather than by what can be written.
 
 # Amiga Disk Engine (ADE)
 
@@ -32,6 +32,12 @@ cargo run -p ade-cli -- identify --datfiles=D disk.adf   # name it from TOSEC
 cargo run -p ade-cli -- diff a.adf b.adf     # where two dumps differ
 cargo run -p ade-cli -- convert in.adz out.adf
 cargo run -p ade-cli -- put disk.adf notes.txt Docs --output=edited.adf   # never over disk.adf
+
+# Hard disks: made, partitioned, filled and edited like floppies
+cargo run -p ade-cli -- create work.hdf --size=200 --partition=DH0:50 --partition=DH1:100
+cargo run -p ade-cli -- put work.hdf notes.txt --partition=DH1 --output=filled.hdf
+cargo run -p ade-cli -- partition grow filled.hdf DH1 rest --output=grown.hdf  # into the 50 MB left
+cargo run -p ade-cli -- specs filled.hdf --partition=DH1   # what one partition needs
 ```
 
 The GUI needs Qt6 and CMake, which invokes Cargo for the bridge itself:
@@ -41,23 +47,26 @@ cmake -S gui -B gui/build -DCMAKE_BUILD_TYPE=Release && cmake --build gui/build
 ./gui/build/ade-gui disk1.adf disk2.adf      # several at once; search spans them
 ```
 
-Add `--format=json` to any of them for machine-readable output; the field names and fault codes are a stability commitment (F-015). On a partitioned hard disk, add `--partition=DH0` — a device holds no volume of its own.
+Add `--format=json` to any of them for machine-readable output; the field names and fault codes are a stability commitment (F-015). On a partitioned hard disk, add `--partition=DH0` — a device holds no volume of its own. `ade <command> --help` gives one command's usage.
 
-ADE writes to an image in three ways, each on stated terms. `create` makes a new disk — a floppy, a hard disk, or a partitioned hard disk with `--partition=NAME:SIZE` once per partition — and never overwrites (F-019, F-038). Edits — a new folder, a copied-in file, a deletion, a rename — happen in memory and are kept only if ADE's own health check finds nothing new (D-018); the CLI saves them only to a new file, and the window's Save asks before writing over the disk that was opened, keeping the original beside it as `.orig` (D-020). Nothing else writes: the bitmap rebuild is still computed and reported, never applied. See [BUILD.md](Docs/BUILD.md).
+ADE writes to an image on stated terms (D-018, D-024). `create` makes a new disk — a floppy, a hardfile up to the 4 GB AmigaDOS can address, or a partitioned hard disk with `--partition=NAME:SIZE` once per partition — and never overwrites (F-019, F-038). Edits — folders, files copied in, deletions, renames, moves, hard links, undelete, `repair`, `format`, `wipe`, and on a hard disk adding, deleting, renaming, growing and reformatting partitions — are planned in full before a byte moves and kept only if ADE's own health check finds nothing new; every one is a step of Undo. The CLI saves only to a new file; the window's Save asks before writing over the disk that was opened and keeps the original beside it as `.orig` (D-020). An image past 16 MB is edited where it is, holding only the blocks its edits wrote — any edit of a 4,000 MB hardfile peaks at 4–9 MB. See [BUILD.md](Docs/BUILD.md).
 
 ## Status
 
-**Phases 0 and 1 are complete; Phases 2 to 5 are each partly delivered** (registers audited 2026-08-28). ADE reads OFS and FFS on DD, HD and extra-cylinder floppies, on unpartitioned hardfiles, and on RDB-partitioned hard disks — plain or gzip-wrapped, since an ADZ mounts exactly as the ADF inside it. All eight dostypes are identified and hashed correctly, including the international variants, and directory caches (`DOS\4`/`DOS\5`) are read and cross-checked against the directories they describe. It lists, extracts, resolves hard links, and reports volume health including a bitmap cross-check.
+**Phases 0, 1 and 6 are complete; Phases 2 to 5 have delivered everything unblocked** (see [ROADMAP.md](Docs/ROADMAP.md)). ADE reads OFS and FFS on DD, HD, 5.25-inch and extra-cylinder floppies, on hardfiles, and on RDB-partitioned hard disks with blocks of 512 bytes to 4 KB — plain or gzip-wrapped, since an ADZ mounts exactly as the ADF inside it. All eight dostypes are identified and hashed correctly, including the international variants, and directory caches (`DOS\4`/`DOS\5`) are read and cross-checked against the directories they describe. It lists, extracts, resolves hard links, and reports volume health including a bitmap cross-check.
 
-On top of that: extended ADFs read *and* write, with raw MFM decoded and the reconstruction always declared; `batch` verifies a 4652-image corpus in 5.5 seconds at 9 MB; `identify` names 98% of it from TOSEC datfiles; `diff` and `consolidate` compare and merge repeated dumps; `convert` moves between containers and refuses lossy pairs outright; and a Qt6 GUI browses several images at once, previews them, extracts by drag, and searches every one of them. Programs and boot code can be read as 68000 assembly in their own tab, checked against GNU objdump on 31 million real instructions. Files and folders dropped onto a disk in the window are copied onto it, in memory until saved — and Save asks before writing over the disk that was opened, and keeps the original beside it as `.orig` the first time (D-018, D-020). `repair` puts a damaged bitmap and misfiled entries right the way AmigaDOS's own validator would, and says what it would not touch.
+On top of that: extended ADFs read *and* write, with raw MFM decoded and the reconstruction always declared; SCP flux captures are read; `batch` verifies a 4652-image corpus in 5.5 seconds at 9 MB; `identify` names 98% of it from TOSEC datfiles; `diff` and `consolidate` compare and merge repeated dumps; `convert` moves between containers and refuses lossy pairs outright; `carve` recovers files nothing points at, graded by what confirms them; and a Qt6 GUI browses several images at once, previews and decodes their files, maps where every block goes, extracts by drag, and searches every one of them. Programs and boot code can be read as 68000 assembly in their own tab, checked against GNU objdump on 31 million real instructions.
+
+**Hard disks are handled as floppies are (Phase 6, F-038).** A hardfile or a partitioned disk is created, filled, edited, repaired, undeleted, carved and converted from the CLI, the ABI and the window; partition tables are created and edited — partitions added, deleted, renamed, given a boot priority, reformatted and grown into unused space with their files — and the window shows a disk's partitions and free space in one table, as HDToolBox does. Partitions out to standalone hardfiles and back, HDZ included.
 
 Measured rather than asserted:
 
 - **4652 real images** read with zero crashes — including 11 that crash ADFlib.
 - **99.36%** byte-identical agreement with ADFlib on extracted file contents (3875 of 3900 files). Every difference is attributed to a recorded disagreement (D-012) or to genuine damage on the disk.
-- **900,000 fuzz cases** across six targets, zero failures. AV-004 is enforced by the type system, not by discipline: `read_block` takes a `ValidBlock`, which only `Geometry::validate` can construct.
+- **AmigaDOS itself checks what ADE writes** (D-023): Workbench 3.1 booted in FS-UAE mounts every kind of disk ADE makes and edits — floppies, hardfiles, partitioned disks, larger blocks, grown partitions — reads ADE's files and writes its own, which ADE reads back. A disk Workbench 3.1's own HDToolBox partitioned opens and edits cleanly. It found bugs no reader could, such as a formatted disk that crashed the Amiga that booted it (BUG-023).
+- **The fuzz harness** — 15 targets, 257,000 cases by default — runs on every push with zero failures. AV-004 is enforced by the type system, not by discipline: `read_block` takes a `ValidBlock`, which only `Geometry::validate` can construct.
 
-**What is left is mostly blocked on material, not effort.** DMS waits on files to test against (D-009); LNFS on anything that can check it (D-013); virus signatures on a signature set that can be checked at all, which is why ADE reports bootblock text and draws no verdict (D-014); undelete on disks with a deleted-file history, since 90 corpus disks hold not one intact deleted header; and in-app Greaseweazle capture and write-back on a physical board. The unblocked work is SCP reading — the Greaseweazle host tools turn every corpus ADF into material and are an independent oracle — and the GUI's partition picker for RDB hard disks.
+**What is left is blocked on material, not effort.** DMS waits on files to test against (D-009); LNFS on anything that can check it (D-013); virus signatures on a signature set that can be checked at all, which is why ADE reports bootblock text and draws no verdict (D-014); timing-level copy protection on real protected originals; and in-app Greaseweazle capture and write-back on a physical board (F-005, F-006).
 
 The two decisions that gated all implementation were settled on 2026-08-21:
 
@@ -70,13 +79,13 @@ The licence followed from D-002 and is settled: **Apache-2.0** (D-011). D-010 (f
 
 | Layer | Formats | Today |
 |---|---|---|
-| Floppy images | ADF (DD 880 KB / HD 1.76 MB, and 81–83-cylinder), ADZ, extended-ADF | reads and writes |
-| Hard-disk images | HDF, HDZ, RDB multi-partition | reads |
-| Compressed | gzip wrappers (ADZ/HDZ) | reads |
+| Floppy images | ADF (DD 880 KB / HD 1.76 MB / 5.25-inch 440 KB, and 81–83-cylinder), ADZ, extended-ADF | reads and writes |
+| Hard-disk images | HDF up to 4 GB, HDZ, RDB multi-partition with blocks of 512 bytes to 4 KB | reads and writes, partition tables included |
+| Compressed | gzip wrappers (ADZ/HDZ) | reads and writes |
 | Compressed | DMS (all modes, including encrypted) | **recognised, not read** — D-009 |
-| Flux | SCP | **recognised, not read** — next up, now that it has an oracle |
+| Flux | SCP | reads |
 | Flux | IPF (read-only, optional, licence-gated) | **recognised, not read** — C-003, D-007 |
-| Filesystems | OFS and FFS across all eight dostypes, INTL and dircache variants | reads |
+| Filesystems | OFS and FFS across all eight dostypes, INTL and dircache variants | reads and writes six; `DOS\6`/`DOS\7` below |
 | Filesystems | LNFS long filenames (`DOS\6`/`DOS\7`) | **not implemented** — D-013 |
 
 ADE **cannot create IPF** — authoring is closed (SPS-only), so the open flux write path is SCP and extended-ADF (C-003, D-007). Some DMS images are known-bad and will not round-trip; ADE fails loudly rather than emitting a silently-bad ADF (C-004).
@@ -114,13 +123,14 @@ Amiga-Disk-Engine/
 │   ├── container/     Front-end normalising ADF/ADZ/HDF/HDZ/DMS into the block layer.
 │   └── api/           The core library seam consumed by the CLI and GUI.
 ├── cli/               Command-line front-end.
+├── bridge/            The C ABI (ade.h), the only crate that may write `unsafe`.
 ├── gui/               Qt6 GUI (Phase 5).
 ├── tests/
-│   ├── fixtures/      Curated TOSEC images, labelled known-good / known-bad.
+│   ├── fixtures/      A manifest only: every disk a test needs is generated (D-010).
 │   ├── fuzz/          Fuzz harnesses and malformed-input corpus.
 │   ├── unit/          Per-layer tests.
 │   └── integration/   Cross-layer and end-to-end tests.
-└── tools/             Development scripts, incl. the D-003 layering check.
+└── tools/             The D-003 layering check, and the fixture generator.
 ```
 
 Each `src/<layer>/` directory is a crate (`ade-endian`, `ade-block`, …), and the crate dependency graph *is* the architecture: layers depend downward on abstractions only. `ade-block` defines the `BlockSource` seam; `ade-container` and `ade-track` implement it; so `ade-block` depends on neither. `ade-core` is the one crate permitted to know every layer, and the front-ends see only `ade-core`.
@@ -132,9 +142,9 @@ Two invariants are enforced by the build rather than by review:
 
 ## Building
 
-A Rust core with a Qt6 GUI over a C-ABI bridge — the "Pontus pattern" (D-001). Linux (x86-64) is the primary target; Windows and macOS come later. The GUI does not exist yet, so only the Rust half builds today; `cargo build --workspace` is enough.
+A Rust core with a Qt6 GUI over a C-ABI bridge — the "Pontus pattern" (D-001). Linux (x86-64) is the primary target; Windows and macOS come later. `cargo build --workspace` builds the core, the CLI and the bridge; the GUI builds with CMake, which runs Cargo for the bridge itself.
 
-ADFlib is *not* a build dependency. Under D-002 it is a black-box differential-test oracle, needed only to run that suite, and the suite skips rather than fails when it is absent.
+Neither oracle is a build dependency. ADFlib, under D-002, is a black-box differential-test oracle run as a separate binary; AmigaDOS in FS-UAE (D-023) needs a Kickstart ROM and Workbench disk you supply. Each suite skips rather than fails without what it needs.
 
 Full commands, the lint set and why each lint is there, in [BUILD.md](Docs/BUILD.md).
 
@@ -142,20 +152,20 @@ Full commands, the lint set and why each lint is there, in [BUILD.md](Docs/BUILD
 
 | Document | Contents |
 |---|---|
-| [FEATURES.md](Docs/FEATURES.md) | Capability list F-001…F-018, with priorities and acceptance criteria |
-| [ROADMAP.md](Docs/ROADMAP.md) | Phased plan, Phase 0…5, referencing feature IDs |
+| [FEATURES.md](Docs/FEATURES.md) | Capability list F-001…F-038, with priorities and acceptance criteria |
+| [ROADMAP.md](Docs/ROADMAP.md) | Phased plan, Phase 0…6, referencing feature IDs |
 | [ARCHITECTURE.md](Docs/ARCHITECTURE.md) | Layered pipeline, module responsibilities, invariants |
-| [DECISIONS.md](Docs/DECISIONS.md) | Design-decision log D-001…D-010, with reversal conditions |
-| [SPEC.md](Docs/SPEC.md) | Disk and filesystem format reference; constraints C-001…C-005 |
+| [DECISIONS.md](Docs/DECISIONS.md) | Design-decision log D-001…D-024, with reversal conditions |
+| [SPEC.md](Docs/SPEC.md) | Disk and filesystem format reference; constraints C-001…C-008 |
 | [ATTACK_VECTORS.md](Docs/ATTACK_VECTORS.md) | Failure modes for untrusted input, AV-001…AV-005 |
-| [BUILD.md](Docs/BUILD.md) | Environment, toolchain, build commands (stub until first build) |
+| [BUILD.md](Docs/BUILD.md) | Environment, toolchain, build commands, and the oracles' setup |
 | [BUGS.md](Docs/BUGS.md) · [IMPROVEMENTS.md](Docs/IMPROVEMENTS.md) | In-repo bug and refactor catalogues |
 | [CHANGELOG.md](Docs/CHANGELOG.md) | Version history |
 | [CLAUDE.md](Docs/CLAUDE.md) | Handoff contract for AI-assisted sessions |
 
 ## Scope
 
-ADE is a disk and filesystem tool, not an emulator. It does not emulate the Amiga CPU or chipset, and it **never executes code found on a disk image** — bootblocks included. Use WinUAE or FS-UAE for execution. IPF authoring is out of scope permanently; modern journalling filesystems (SFS, PFS) are a read-support candidate, not a v1 commitment.
+ADE is a disk and filesystem tool, not an emulator. It does not emulate the Amiga CPU or chipset, and it **never executes code found on a disk image** — bootblocks included. Use WinUAE or FS-UAE for execution. IPF authoring is out of scope permanently; modern journalling filesystems (SFS, PFS) are a read-support candidate, not a v1 commitment — today ADE names such a partition and can reformat it as AmigaDOS, but does not read it.
 
 ## Licence
 
@@ -165,4 +175,4 @@ The choice was coupled to D-002: wrapping ADFlib would have propagated GPL. D-00
 
 `NOTICE` records that ADE contains no third-party code, and that ADFlib is a black-box test oracle rather than a dependency.
 
-Two licence surfaces sit outside this: the optional CAPS library for IPF-read remains restrictively licensed and compile-time-gated (C-003), and D-009 may reopen the question at Phase 3. Separately, **D-010 remains an open constraint on what may be committed** — most TOSEC Amiga images are copyrighted, so `tests/fixtures/` is gated by a `.gitignore` tripwire until that decision lands.
+Two licence surfaces sit outside this: the optional CAPS library for IPF-read remains restrictively licensed and compile-time-gated (C-003), and D-009 may reopen the question when DMS is taken up. Separately, **D-010 decides what may be committed: no disk image, ever** — most Amiga images are copyrighted, so every disk a test needs is generated in code, and `.gitignore` refuses disk-image extensions repository-wide.

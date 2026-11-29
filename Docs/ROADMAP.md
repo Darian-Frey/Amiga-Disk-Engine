@@ -55,7 +55,7 @@ Neither run is the F-001 bar, which requires a fuzz corpus rather than well-form
 
 ## Phase 2 — Filesystem breadth
 **Goal:** Cover the full non-flux filesystem surface, including hard-disk images, plus forensic recovery.
-**Status:** In progress — but nothing unblocked remains. What is left is LNFS (D-013), undelete (no material), and configurable block sizes (no material and no oracle — re-checked 2026-10-25); F-017 is cut and 5.25" DD was sourced and delivered with F-025 on 2026-08-31. The phase closes when material arrives, not when work does.
+**Status:** In progress — but nothing unblocked remains. What is left is LNFS (D-013). Undelete followed on 2026-11-12 and configurable block sizes on 2026-11-28, once AmigaDOS in FS-UAE could make the material each lacked (D-023); F-017 is cut and 5.25" DD was sourced and delivered with F-025 on 2026-08-31. The phase closes when LNFS has something to check it against, not when work does. *(Until 2026-11-29 this read: what is left is LNFS, undelete (no material), and configurable block sizes (no material and no oracle — re-checked 2026-10-25).)*
 **Features in scope:** F-009 (initial), F-010 *(largely delivered early, 2026-08-24)*, F-012, F-017 *(cut 2026-08-29, D-017)*, F-018 *(browsing delivered 2026-08-28; editing deferred by D-004)*
 **Deliverables:**
 - [x] HD (1.76 MB) geometry — mounts, round-trips OFS and FFS, rootblock computed at 1760 rather than read (C-007). Extra-cylinder (81–83) geometries too. Cross-checked against ADFlib.
@@ -175,7 +175,7 @@ Neither run is the F-001 bar, which requires a fuzz corpus rather than well-form
 
 ## Phase 6 — Hard disks as first-class images
 **Goal:** Everything ADE does for a floppy, it does for a hard disk image — unpartitioned hardfiles of any size AmigaDOS supports, and RDB-partitioned disks whose partition tables ADE can create and edit — so a hard disk is never the image ADE "only reads".
-**Status:** Complete — asked for 2026-11-12, delivered by 2026-11-29. F-038 is delivered: every item below is checked off, its acceptance — including HDToolBox's own disks — has its evidence, and D-024's terms hold, part 3 as its confirmed reading. *(First written as: Not started — nothing here is committed to a design yet; parts need decision entries first, noted where.)*
+**Status:** Complete — asked for 2026-11-12, delivered by 2026-11-29. F-038 is met — delivered and verified against AmigaDOS itself: every item below is checked off, its acceptance — including HDToolBox's own disks — has its evidence, and D-024's terms hold, part 3 as its confirmed reading. *(First written as: Not started — nothing here is committed to a design yet; parts need decision entries first, noted where.)*
 **Features in scope:** F-038 (new), F-018 *(its editing half, deferred by D-004 since 2026-08-28)*, C-005, C-002
 
 **Where it stands (surveyed 2026-11-12):**
