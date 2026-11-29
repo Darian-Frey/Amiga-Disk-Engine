@@ -225,6 +225,40 @@ Neither run is the F-001 bar, which requires a fuzz corpus rather than well-form
 
   *HDToolBox checked 2026-11-29:* a 64 MB disk partitioned by Workbench 3.1's HDToolBox in FS-UAE — 520 cylinders of 4 heads and 63 sectors, 252 blocks each where ADE's own have 32, partitions UDH0 and UDH1 — reads with no table fault; AmigaDOS formats both and writes into them, and ADE reads it; ADE, reading the disk in place, writes into both partitions, deletes UDH1, grows UDH0 into its space to 40 MB (cylinders 2–327) and adds a partition of its own in the rest (328–519); and AmigaDOS mounts the result, reads ADE's files and its own after the grow, and writes, which ADE reads (`a_disk_hdtoolbox_partitioned_opens_and_edits_in_ade`, with `ADE_HDTOOLBOX` naming the disk — BUILD.md says how it is made).
 
+## Phase 7 — The file tree
+**Goal:** The tree on the left of the window says more at a glance and reads more easily: what each disk and partition is and whether it is healthy, how full it is, what each file is — down to its own Workbench icon — and what has changed, been deleted or matched a search. Presentation only: nothing here changes what ADE reads or writes.
+**Status:** Not started — asked for 2026-11-29, from fifteen suggestions made that day after a look at the tree as it stands (a screenshot with Workbench 3.1 and a two-partition disk open).
+**Features in scope:** F-039 (new)
+
+**Where it stands (2026-11-29):** four columns — Name, Size, Modified, Protection — banded rows, file-kind icons from the desktop theme, partitions as bold rows, folders read when opened, children sorted by name. Disk and partition rows have no icon; sizes are raw bytes; a disk row runs name, container, volume and size together in bold and elides; nothing shows unsaved edits, health, free space, links, comments or deleted files; headers do not sort; an empty tree is blank.
+
+**Stage 1 — Looks (the window alone).** No engine or ABI change.
+- [ ] **Icons for disks and partitions** (suggestion 1): a floppy, a hard disk, a partition, and a partition ADE cannot read, from the desktop theme with the style's as fallback, as file kinds already are.
+- [ ] **Readable sizes** (2): thousands separators or KB / MB by magnitude, the exact bytes in the tooltip; folders show how many entries they hold.
+- [ ] **A lighter disk row** (3): the name bold, the container, volume and size after it in a quieter colour derived from the palette, so it holds in a dark theme too; the full line stays in the tooltip and status bar.
+- [ ] **Fixed-width Protection and Modified** (4): the system's fixed font for both columns, unset protection flags dimmed so the set ones stand out.
+- [ ] **Unsaved edits marked** (5): a disk with edits no save has captured carries a mark on its row, cleared by a save and restored by Undo back past it.
+- [ ] **An empty-tree hint** (15): with nothing open, the tree says to drop disk images on it or use File ▸ Open.
+
+**Stage 2 — What the engine already knows.** Read from calls the window has; at most small wrappers in `Image.h`.
+- [ ] **Health badges** (6): a disk or partition whose health report has warnings or errors carries a badge on its icon, its findings counted in the tooltip — from the report the handle already holds, refreshed after each edit.
+- [ ] **Sorting by any column** (8): a header click sorts by name, size, date or protection, ascending or descending; folders before files as now; disks stay in the order they were opened.
+- [ ] **Space bars** (9): a thin used / free bar on each disk and partition row, from the bitmap counts the Map's legend already reads; none where there is no bitmap.
+- [ ] **Choosing columns** (10): a right-click on the header shows or hides each column and offers optional ones — file kind and blocks used — remembered between runs.
+- [ ] **Link arrows** (11): hard and soft links carry the usual arrow overlay on their icon, and say what they lead to in the tooltip.
+
+**Stage 3 — Workbench icons** (7).
+- [ ] Each `.info` file shows its own icon, drawn small, in place of the theme's generic one — decoded by the engine, as the Decoded tab already decodes it. Lazily, a screenful at a time and cached, so opening a folder costs no more than it does now: IMP-008's lesson is that the tree is where cost grows with everything open, and its 27 ms for 60 images and 3,827 rows is the budget to keep. A file with no icon the engine can decode keeps the theme's.
+
+**Stage 4 — New calls across the ABI.** Additive, beside the calls that exist; `AdeEntry`'s layout does not change.
+- [ ] **File comments** (12): a filenote shown in an optional Comment column and in the tooltip. Needs a call returning an entry's comment from a listing (Latin-1, as names are).
+- [ ] **Deleted files in place** (13): View ▸ Show deleted lists recoverable entries in their folders, greyed and italic, graded as Recover lost files grades them, with Put back on their right-click menu. Off by default. The carving exists per partition; what is new is placing each entry under its parent folder.
+- [ ] **Search matches in the tree** (14): as a name search is typed, matching rows are highlighted in the tree, and folders holding a match are opened to it — within what has been read, so a search never walks a whole disk to highlight it.
+
+**How it is checked:** a GUI test for each item, driving the window as the existing tests do; screenshots of the tree in a light and a dark theme, looked at, since colour and contrast are not visible to a test (the hex pane's colours were solved for contrast after the first attempt failed by eye); the cost of opening and expanding measured before and after Stages 2 and 3 against IMP-008's figures; the C smoke test for every new ABI call; and Stage 3's icon decoding run over every `.info` file in the corpus without a failure.
+
+**Acceptance:** every one of the fifteen is in the window, each with its test; the tree's open-and-expand cost stays within IMP-008's measured budget; and the screenshots show it reading cleanly in both themes.
+
 ## Atari Disk Engine feature map
 
 *Surveyed 2026-08-30 against `/home/azathoth/Atari-Disk-Engine` at 23,220 lines. One-directional by request: this lists what the **Atari** engine does that ADE does not. It is not a plan — nothing here is scheduled, and several entries are recorded precisely so they are not raised again.*
