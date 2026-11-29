@@ -462,6 +462,8 @@ protected:
 private:
     // Fill the Decoded view for the selection, if it is showing and stale.
     void refreshDecoded();
+    void showSongClock();
+    static QString clockTime(double seconds);
     // Fill whichever of the hex and text panes is showing and not yet filled
     // for the current selection (IMP-009).
     void fillVisiblePreview();
@@ -504,6 +506,11 @@ private:
     SoundPlayer *m_player = nullptr;
     /// The sounds of the file the Decoded view shows, for its Play link.
     QVector<ade::Decoded::Sound> m_sounds;
+    /// The shown module's bytes and playing time, for Play the song; and
+    /// the clock that says how far into it the song is.
+    QByteArray m_song;
+    double m_songSeconds = 0;
+    QTimer *m_songClock = nullptr;
     /// View ▸ Show deleted files.
     QAction *m_showDeleted = nullptr;
     /// Waits for typing to pause before marking the search's matches.

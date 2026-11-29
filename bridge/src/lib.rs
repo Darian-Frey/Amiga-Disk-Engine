@@ -853,6 +853,106 @@ pub unsafe extern "C" fn ade_decoded_sound_name(
     })
 }
 
+/// A ProTracker module's bytes, borrowed, for [`ade_song_open`], and in
+/// `seconds` (if not null) how long its song plays; empty, and -1, for any
+/// other file.
+///
+/// # Safety
+/// `decoded` must be a live handle or null; `seconds` writable or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ade_decoded_song(
+    decoded: *const AdeDecoded,
+    seconds: *mut f64,
+) -> AdeBytes {
+    guard(AdeBytes::empty(), || {
+        // SAFETY: the caller's contract; null is checked.
+        let song = unsafe { decoded.as_ref() }.and_then(|d| d.song.as_ref());
+        // SAFETY: the caller's contract; null is checked.
+        if let Some(out) = unsafe { seconds.as_mut() } {
+            *out = song.map_or(-1.0, |s| s.1);
+        }
+        song.map_or_else(AdeBytes::empty, |s| AdeBytes::of(&s.0))
+    })
+}
+
+/// A module's song being played (F-033).
+pub struct AdeSong {
+    player: ade_core::layers::object::replay::Player,
+}
+
+/// Start playing the module in `bytes` at `rate` frames a second. Null if
+/// it is not a module, its song has no positions, or `rate` is 0.
+///
+/// # Safety
+/// `bytes` must point to `len` readable bytes, or be null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ade_song_open(bytes: *const u8, len: usize, rate: u32) -> *mut AdeSong {
+    guard(std::ptr::null_mut(), || {
+        if bytes.is_null() {
+            return std::ptr::null_mut();
+        }
+        // SAFETY: the caller's contract: `len` readable bytes.
+        let bytes = unsafe { std::slice::from_raw_parts(bytes, len) };
+        ade_core::decode::song(bytes, rate).map_or(std::ptr::null_mut(), |player| {
+            Box::into_raw(Box::new(AdeSong { player }))
+        })
+    })
+}
+
+/// Render up to `frames` frames of 16-bit stereo, left then right, into
+/// `out`; how many were rendered, fewer than asked only at the song's end.
+///
+/// # Safety
+/// `song` must be a live handle or null; `out` must have room for
+/// `2 * frames` values, or be null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ade_song_render(
+    song: *mut AdeSong,
+    out: *mut i16,
+    frames: usize,
+) -> usize {
+    guard(0, || {
+        // SAFETY: the caller's contract; null is checked.
+        let Some(song) = (unsafe { song.as_mut() }) else {
+            return 0;
+        };
+        if out.is_null() {
+            return 0;
+        }
+        // SAFETY: the caller's contract: room for `2 * frames` values.
+        let out = unsafe { std::slice::from_raw_parts_mut(out, frames.saturating_mul(2)) };
+        song.player.render(out)
+    })
+}
+
+/// Frames rendered so far.
+///
+/// # Safety
+/// `song` must be a live handle or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ade_song_frames_played(song: *const AdeSong) -> u64 {
+    guard(0, || {
+        // SAFETY: the caller's contract; null is checked.
+        unsafe { song.as_ref() }.map_or(0, |s| s.player.frames_played())
+    })
+}
+
+/// Release a song.
+///
+/// # Safety
+/// `song` must come from [`ade_song_open`] and not have been freed, or be
+/// null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ade_song_free(song: *mut AdeSong) {
+    if song.is_null() {
+        return;
+    }
+    guard((), || {
+        // SAFETY: checked non-null; the caller's contract.
+        drop(unsafe { Box::from_raw(song) });
+    });
+}
+
 /// Release an image opened by [`ade_image_open`].
 ///
 /// # Safety
@@ -5338,6 +5438,8 @@ pub struct AdeDecoded {
     refusal: Vec<u8>,
     /// What can be played of it.
     sounds: Vec<ade_core::decode::Sound>,
+    /// A module's bytes and how long its song plays, if it is one.
+    song: Option<(Vec<u8>, f64)>,
 }
 
 /// Decode the file at `block` (F-033): what it says, in words. A file ADE
@@ -5363,6 +5465,7 @@ pub unsafe extern "C" fn ade_decoded_open(
             return std::ptr::null_mut();
         };
         let sounds = ade_core::decode::sounds(&bytes);
+        let song = ade_core::decode::song_seconds(&bytes).map(|s| (bytes.clone(), s));
         let handle = match ade_core::decode::file(&name, &bytes) {
             Ok(d) => AdeDecoded {
                 title: d.title.into_bytes(),
@@ -5370,6 +5473,7 @@ pub unsafe extern "C" fn ade_decoded_open(
                 picture: d.picture,
                 refusal: Vec::new(),
                 sounds,
+                song,
             },
             Err(why) => AdeDecoded {
                 title: Vec::new(),
@@ -5377,6 +5481,7 @@ pub unsafe extern "C" fn ade_decoded_open(
                 picture: None,
                 refusal: why.0.into_bytes(),
                 sounds,
+                song,
             },
         };
         Box::into_raw(Box::new(handle))

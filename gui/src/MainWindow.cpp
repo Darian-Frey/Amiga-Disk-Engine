@@ -826,6 +826,16 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
             m_player->stop();
             return;
         }
+        if (what == QStringLiteral("ade-decoded:song")) {
+            if (m_song.isEmpty()) return;
+            if (m_player->playSong(m_song)) {
+                showSongClock();
+                m_songClock->start();
+            } else {
+                statusBar()->showMessage(QStringLiteral("There is no audio output to play it on"));
+            }
+            return;
+        }
         const QString prefix = QStringLiteral("ade-decoded:play/");
         if (!what.startsWith(prefix)) return;
         const int index = what.mid(prefix.size()).toInt();
@@ -840,8 +850,13 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
             statusBar()->showMessage(QStringLiteral("There is no audio output to play it on"));
         }
     });
-    connect(m_player, &SoundPlayer::finished, this,
-            [this] { statusBar()->showMessage(QStringLiteral("Stopped")); });
+    connect(m_player, &SoundPlayer::finished, this, [this] {
+        m_songClock->stop();
+        statusBar()->showMessage(QStringLiteral("Stopped"));
+    });
+    m_songClock = new QTimer(this);
+    m_songClock->setInterval(500);
+    connect(m_songClock, &QTimer::timeout, this, &MainWindow::showSongClock);
 
     connect(m_views, &QTabWidget::currentChanged, this, [this] {
         fillVisiblePreview();
@@ -4680,12 +4695,27 @@ QImage swatch(QRgb colour, const QPalette &palette) {
 
 }  // namespace
 
+// Minutes and seconds: "3:07".
+QString MainWindow::clockTime(double seconds) {
+    const long whole = std::lround(std::max(0.0, seconds));
+    return QStringLiteral("%1:%2").arg(whole / 60).arg(whole % 60, 2, 10, QLatin1Char('0'));
+}
+
+void MainWindow::showSongClock() {
+    if (!m_player->isPlayingSong()) return;
+    statusBar()->showMessage(QStringLiteral("Playing the song: %1 of %2")
+                                 .arg(clockTime(std::min(m_player->songSeconds(), m_songSeconds)),
+                                      clockTime(m_songSeconds)));
+}
+
 void MainWindow::refreshDecoded() {
     if (!m_decodedStale || !m_decoded) return;
     m_decodedStale = false;
     // Another file: what was playing stops, and its sounds go with it.
     if (m_player) m_player->stop();
     m_sounds.clear();
+    m_song.clear();
+    m_songSeconds = 0;
     const auto say = [this](const QString &why) {
         m_decoded->setHtml(QStringLiteral("<p>%1</p>").arg(why.toHtmlEscaped()));
     };
@@ -4720,6 +4750,14 @@ void MainWindow::refreshDecoded() {
                                            pixelArt(decoded.picture, m_decoded->palette(), decoded.pixelShape));
         html += QStringLiteral("<p><img src='%1'><br>%2</p>")
                     .arg(url.toString(), decoded.caption.toHtmlEscaped());
+    }
+    // A module's song, played as ProTracker played it (F-033).
+    if (!decoded.song.isEmpty()) {
+        m_song = decoded.song;
+        m_songSeconds = decoded.songSeconds;
+        html += QStringLiteral("<p><a href='ade-decoded:song'>\u25B6 Play the song</a>&nbsp;&nbsp;"
+                               "<a href='ade-decoded:stop'>\u25A0 Stop</a>&nbsp;&nbsp;%1</p>")
+                    .arg(clockTime(m_songSeconds));
     }
     // A sound, to be heard: played at the rate the file gives (F-033).
     m_sounds = decoded.sounds;

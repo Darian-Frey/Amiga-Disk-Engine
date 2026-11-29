@@ -91,6 +91,27 @@ pub fn sounds(bytes: &[u8]) -> Vec<Sound> {
     }]
 }
 
+/// How long a module's song plays, if `bytes` is a module with a song.
+#[must_use]
+pub fn song_seconds(bytes: &[u8]) -> Option<f64> {
+    if !tracker::is_module(bytes) {
+        return None;
+    }
+    let m = tracker::parse(bytes).ok()?;
+    (!m.orders.is_empty()).then_some(m.seconds)
+}
+
+/// A player for the module in `bytes`, rendering at `rate` frames a second;
+/// None if it is not a module with a song, or `rate` is 0.
+#[must_use]
+pub fn song(bytes: &[u8], rate: u32) -> Option<ade_object::replay::Player> {
+    if !tracker::is_module(bytes) {
+        return None;
+    }
+    let m = tracker::parse(bytes).ok()?;
+    ade_object::replay::Player::new(bytes, &m, rate)
+}
+
 /// A PAL Amiga's audio clock, in ticks a second: a channel plays a sample
 /// every `period` ticks.
 const PAL_CLOCK: f64 = 7_093_789.2;
@@ -100,8 +121,9 @@ const C2_PERIOD: f64 = 428.0;
 
 /// A module's instruments, each as ProTracker plays C-2 on a PAL Amiga —
 /// 8,287 samples a second, moved by its finetune, eighths of a semitone.
-/// One that loops plays through and then its loop until a second has
-/// passed, as a held note would; a loop alone is often a few milliseconds.
+/// One that loops plays to its loop's end, as ProTracker plays it, and then
+/// its loop until a second has passed, as a held note would; a loop alone
+/// is often a few milliseconds.
 /// All of each sample is read from the file, not the part kept for drawing.
 fn instruments(bytes: &[u8], m: &tracker::Module) -> Vec<Sound> {
     let mut out = Vec::new();
@@ -125,6 +147,7 @@ fn instruments(bytes: &[u8], m: &tracker::Module) -> Vec<Sound> {
         let (loop_at, loop_len) = s.repeat;
         let held = usize::try_from(rate).unwrap_or(usize::MAX);
         if s.loops() && loop_at.saturating_add(loop_len) <= samples.len() {
+            samples.truncate(loop_at.saturating_add(loop_len));
             let part = samples
                 .get(loop_at..loop_at.saturating_add(loop_len))
                 .unwrap_or(&[])

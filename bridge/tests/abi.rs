@@ -1989,6 +1989,27 @@ fn preferences_on_the_disk_decode_and_anything_else_says_why_not() {
     svx.extend([1, 0, 0, 1, 0, 0]);
     svx.extend(b"BODY\0\0\0\x04");
     svx.extend([0, 127, 0x80, 1]);
+    // A ProTracker module: one pattern of 64 rows at speed 6, tempo 125 —
+    // 7.68 seconds — with one note of an 8-byte sample on its first row.
+    let mut module = vec![0u8; 1084];
+    module[42..44].copy_from_slice(&[0, 4]);
+    module[45] = 64;
+    module[48..50].copy_from_slice(&[0, 1]);
+    module[950] = 1;
+    module[1080..1084].copy_from_slice(b"M.K.");
+    let mut pattern = vec![0u8; 1024];
+    pattern[..4].copy_from_slice(&[0x01, 0xAC, 0x10, 0x00]); // C-2, sample 1
+    module.extend(pattern);
+    module.extend([0, 64, 127, 64, 0, 0xC0, 0x81, 0xC0]);
+    let tune = edit::add_file(
+        &mut disk,
+        ade_core::layers::block::Geometry::DD_FLOPPY,
+        880,
+        b"mod.tune",
+        &module,
+        when,
+    )
+    .unwrap();
     let beep = edit::add_file(
         &mut disk,
         ade_core::layers::block::Geometry::DD_FLOPPY,
@@ -2041,8 +2062,11 @@ fn preferences_on_the_disk_decode_and_anything_else_says_why_not() {
         assert_eq!(pixels[0], 0xFFFF_0000, "colour 17, opaque");
         assert_eq!(pixels[1], 0, "transparent");
         assert!(text(ade::ade_decoded_picture_caption(decoded)).contains("pointer"));
-        // Preferences are not a sound.
+        // Preferences are not a sound, nor a song.
         assert_eq!(ade::ade_decoded_sound_count(decoded), 0);
+        let mut seconds = 0.0f64;
+        assert_eq!(ade::ade_decoded_song(decoded, &raw mut seconds).len, 0);
+        assert!((seconds + 1.0).abs() < f64::EPSILON);
         ade::ade_decoded_free(decoded);
 
         // A sound: its samples, as signed bytes, at the rate it gives.
@@ -2058,7 +2082,35 @@ fn preferences_on_the_disk_decode_and_anything_else_says_why_not() {
         assert!(ade::ade_decoded_sound(sound, 1, &raw mut rate, &raw mut n).is_null());
         assert_eq!((rate, n), (0, 0));
         assert_eq!(ade::ade_decoded_sound_name(sound, 1).len, 0);
+        assert_eq!(ade::ade_decoded_song(sound, std::ptr::null_mut()).len, 0);
         ade::ade_decoded_free(sound);
+
+        // A module: its bytes, to play its song, and how long it plays.
+        let decoded = ade::ade_decoded_open(image, ade::ADE_WHOLE_IMAGE, tune);
+        assert!(!decoded.is_null());
+        let song = ade::ade_decoded_song(decoded, &raw mut seconds);
+        assert_eq!(std::slice::from_raw_parts(song.data, song.len), &module[..]);
+        assert!((seconds - 7.68).abs() < 1e-9, "{seconds}");
+        let playing = ade::ade_song_open(song.data, song.len, 8000);
+        ade::ade_decoded_free(decoded);
+        assert!(!playing.is_null(), "the song is its own copy");
+        let mut out = vec![0i16; 2 * 4096];
+        let mut frames = 0usize;
+        loop {
+            let n = ade::ade_song_render(playing, out.as_mut_ptr(), 4096);
+            frames += n;
+            if n < 4096 {
+                break;
+            }
+        }
+        assert_eq!(frames, 61_440, "7.68 seconds at 8,000");
+        assert_eq!(ade::ade_song_frames_played(playing), 61_440);
+        assert_eq!(ade::ade_song_render(playing, out.as_mut_ptr(), 4096), 0);
+        ade::ade_song_free(playing);
+        // Not a module, no rate, nothing: no song.
+        assert!(ade::ade_song_open(b"plain".as_ptr(), 5, 8000).is_null());
+        assert!(ade::ade_song_open(module.as_ptr(), module.len(), 0).is_null());
+        assert!(ade::ade_song_open(std::ptr::null(), 0, 8000).is_null());
 
         // A text file is not one ADE decodes: a reason, no fields, no picture.
         let refused = ade::ade_decoded_open(image, ade::ADE_WHOLE_IMAGE, plain);
@@ -2084,6 +2136,16 @@ fn preferences_on_the_disk_decode_and_anything_else_says_why_not() {
             .is_null()
         );
         assert_eq!(ade::ade_decoded_sound_name(std::ptr::null(), 0).len, 0);
+        assert_eq!(
+            ade::ade_decoded_song(std::ptr::null(), std::ptr::null_mut()).len,
+            0
+        );
+        assert_eq!(
+            ade::ade_song_render(std::ptr::null_mut(), out.as_mut_ptr(), 1),
+            0
+        );
+        assert_eq!(ade::ade_song_frames_played(std::ptr::null()), 0);
+        ade::ade_song_free(std::ptr::null_mut());
         assert!(
             ade::ade_decoded_picture(std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut())
                 .is_null()

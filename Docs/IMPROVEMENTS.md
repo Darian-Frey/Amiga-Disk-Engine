@@ -11,6 +11,19 @@ Effort vocabulary: trivial | small | medium | large.
 
 ## Suggested
 
+### IMP-033 The song player's edge cases rest on ProTracker's source as recalled, not on ProTracker
+**Status:** suggested
+**Effort:** large
+**Found:** 2026-11-29, measuring the song player (F-033) against libopenmpt and libxmp.
+
+**Where:** [src/object/src/replay.rs](../src/object/src/replay.rs) — the note lookup in `tuned` and `note_of`, and the effects it does not play.
+
+**What it does.** Where a reading has to be chosen, the player follows ProTracker 2.3's replay routine as it is recalled here, which no oracle on hand runs: a note whose period is not in the table is played as the first table period at or below it (124 as 120), and an arpeggio after a fine slide starts from the note that rule finds (C-1 slid to 855 arpeggiates from D-1). libopenmpt and libxmp both turn periods into notes when they load a module, taking the nearest (124 as 127), and on the one corpus module that leans on these — Flashback's `music/desinteg`, a sound effect — the three players disagree with each other, ADE's spectra agreeing with libopenmpt's at 0.75 where every other module agrees at 0.95 or better. Not played at all: `E3x` glissando and `EFx` funk repeat, which no corpus module was measured using; and Paula's shortest period, below which the hardware cannot fetch samples fast enough, is not modelled.
+
+**What would be better.** ProTracker itself as the oracle, as AmigaDOS is for the filesystem (D-023): ProTracker 2.3 playing a built module in FS-UAE, its output recorded, and compared with ADE's on the cases above — which would settle each of them by the program that defined them, not by either library.
+
+**Trade-offs.** FS-UAE would have to record what Paula plays, which the harness does not yet do, and ProTracker driven without a person — loading a module and pressing play from a script. Every disagreement found is on files that lean on a quirk, which are few; music that sticks to table notes and ordinary effects already agrees with libopenmpt at a median of 0.999 in loudness and in spectra.
+
 ## Applied
 
 ### IMP-032 A partition that holds no AmigaDOS volume cannot be formatted, from any surface

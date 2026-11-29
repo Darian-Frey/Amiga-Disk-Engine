@@ -41,6 +41,7 @@ pub mod m68k;
 pub mod prefs;
 pub mod printer;
 pub mod program;
+pub mod replay;
 pub mod signature;
 pub mod smus;
 pub mod svx;

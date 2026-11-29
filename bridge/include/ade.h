@@ -957,15 +957,37 @@ AdeBytes    ade_decoded_picture_caption(const AdeDecoded *decoded);
 AdeResult   ade_decoded_picture_pixel_shape(const AdeDecoded *decoded, uint32_t *width,
                                             uint32_t *height);
 /* What can be played of the file: one sound for an IFF 8SVX sound — its first
- * octave, first channel — none for most files, nor for a compressed body. */
+ * octave, first channel — and one for each instrument of a ProTracker module,
+ * as ProTracker plays C-2 on a PAL Amiga; none for most files, nor for a
+ * compressed body. */
 size_t        ade_decoded_sound_count(const AdeDecoded *decoded);
 /* Sound `index`'s signed 8-bit samples, borrowed until the handle is freed,
  * with their rate in samples a second and their count; NULL, both 0, past the
  * end. */
 const int8_t *ade_decoded_sound(const AdeDecoded *decoded, size_t index, uint32_t *rate,
                                 size_t *count);
-/* Its name, UTF-8, borrowed: "The sound". */
+/* Its name, UTF-8, borrowed: "The sound", or "Sample 3, bass". */
 AdeBytes      ade_decoded_sound_name(const AdeDecoded *decoded, size_t index);
+/* A ProTracker module's bytes, borrowed, for ade_song_open, and in *seconds
+ * (if not NULL) how long its song plays; empty, and -1, for any other file. */
+AdeBytes      ade_decoded_song(const AdeDecoded *decoded, double *seconds);
+
+/* A module's song, played as ProTracker plays it on a PAL Amiga (F-033):
+ * notes, instruments and effects, channels 1 and 4 left and 2 and 3 right,
+ * through the Amiga 500's filters. It ends where the module's playing time
+ * does — at the end of its order list, or at a row it has played before. */
+typedef struct AdeSong AdeSong;
+/* Start playing the module in `bytes` at `rate` frames a second. NULL if it
+ * is not a module, its song has no positions, or `rate` is 0. Free with
+ * ade_song_free. */
+AdeSong      *ade_song_open(const uint8_t *bytes, size_t len, uint32_t rate);
+/* Render up to `frames` frames of 16-bit stereo, left then right, into
+ * `out`, which has room for 2 * frames values; how many were rendered,
+ * fewer than asked only at the song's end. */
+size_t        ade_song_render(AdeSong *song, int16_t *out, size_t frames);
+/* Frames rendered so far. */
+uint64_t      ade_song_frames_played(const AdeSong *song);
+void          ade_song_free(AdeSong *song);
 void        ade_decoded_free(AdeDecoded *decoded);
 
 /* --- Writing into a disk (D-018) -----------------------------------------

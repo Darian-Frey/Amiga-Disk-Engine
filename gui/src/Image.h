@@ -208,6 +208,10 @@ struct Decoded {
         QByteArray samples;
     };
     QVector<Sound> sounds;
+    /// A ProTracker module's bytes, to play its song, and how long it plays;
+    /// empty for any other file.
+    QByteArray song;
+    double songSeconds = 0;
 };
 
 /// Take an engine decoding into Qt types, freeing it.
@@ -250,6 +254,9 @@ inline Decoded takeDecoded(AdeDecoded *raw) {
                            QByteArray(reinterpret_cast<const char *>(samples),
                                       static_cast<qsizetype>(count))});
     }
+    double seconds = -1;
+    out.song = bytes(ade_decoded_song(raw, &seconds));
+    out.songSeconds = std::max(0.0, seconds);
     ade_decoded_free(raw);
     return out;
 }

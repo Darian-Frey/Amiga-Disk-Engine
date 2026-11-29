@@ -144,6 +144,7 @@ private slots:
     void aSoundIsConvertedToWhatTheDeviceTakes();
     void aSoundInTheDecodedViewCanBePlayedAndStopped();
     void aModulesInstrumentsCanEachBePlayed();
+    void aSongIsConvertedToWhatTheDeviceTakes();
     void theDiskRowShowsItsBootCodeAndAFolderSaysItHasNone();
     void anImageIsARootWithItsEntriesBeneath();
     void aFileSelectionFillsTheHexView();
@@ -3495,9 +3496,29 @@ void TestMainWindow::aModulesInstrumentsCanEachBePlayed() {
     QVERIFY2(text.contains(QStringLiteral("8,287")) || text.contains(QStringLiteral("8287")),
              qPrintable(text));
     QVERIFY(view->toHtml().contains(QStringLiteral("ade-decoded:play/1")));
+    // And the song: one pattern at speed 6 and tempo 125, 7.68 seconds.
+    QVERIFY2(text.contains(QStringLiteral("Play the song")) && text.contains(QStringLiteral("0:08")),
+             qPrintable(text));
 
     auto *player = window.findChild<SoundPlayer *>();
     QVERIFY(player);
+    emit view->anchorClicked(QUrl(QStringLiteral("ade-decoded:song")));
+    if (player->isPlaying()) {
+        QVERIFY(player->isPlayingSong());
+        QVERIFY2(window.statusBar()->currentMessage().startsWith(QStringLiteral("Playing the song: 0:0")) &&
+                     window.statusBar()->currentMessage().endsWith(QStringLiteral(" of 0:08")),
+                 qPrintable(window.statusBar()->currentMessage()));
+        // It is rendered as it plays: some of it soon, not all at once.
+        QTRY_VERIFY_WITH_TIMEOUT(player->songSeconds() > 0.0, 3000);
+        QVERIFY(player->songSeconds() < 7.68);
+        emit view->anchorClicked(QUrl(QStringLiteral("ade-decoded:stop")));
+        QVERIFY(!player->isPlaying());
+        QCOMPARE(window.statusBar()->currentMessage(), QStringLiteral("Stopped"));
+    } else {
+        QCOMPARE(window.statusBar()->currentMessage(),
+                 QStringLiteral("There is no audio output to play it on"));
+    }
+
     emit view->anchorClicked(QUrl(QStringLiteral("ade-decoded:play/1")));
     if (player->isPlaying()) {
         QCOMPARE(window.statusBar()->currentMessage(), QStringLiteral("Playing sample 2"));
@@ -3511,6 +3532,38 @@ void TestMainWindow::aModulesInstrumentsCanEachBePlayed() {
         QCOMPARE(window.statusBar()->currentMessage(),
                  QStringLiteral("There is no audio output to play it on"));
     }
+}
+
+void TestMainWindow::aSongIsConvertedToWhatTheDeviceTakes() {
+    const qint16 stereo[] = {16384, -16384, 32767, 0};
+    QAudioFormat format;
+    format.setSampleRate(48000);
+    // Stereo 16-bit: as it is.
+    format.setChannelCount(2);
+    format.setSampleFormat(QAudioFormat::Int16);
+    QByteArray out = SoundPlayer::fromStereo(stereo, 2, format);
+    QCOMPARE(out, QByteArray(reinterpret_cast<const char *>(stereo), sizeof stereo));
+    // One channel: left and right mixed.
+    format.setChannelCount(1);
+    out = SoundPlayer::fromStereo(stereo, 2, format);
+    QCOMPARE(out.size(), 4);
+    qint16 v;
+    std::memcpy(&v, out.constData(), 2);
+    QCOMPARE(v, qint16(0));
+    std::memcpy(&v, out.constData() + 2, 2);
+    QCOMPARE(v, qint16(16384));
+    // Four channels of floats: left, right, and two silent.
+    format.setChannelCount(4);
+    format.setSampleFormat(QAudioFormat::Float);
+    out = SoundPlayer::fromStereo(stereo, 1, format);
+    QCOMPARE(out.size(), 16);
+    float f[4];
+    std::memcpy(f, out.constData(), 16);
+    QCOMPARE(f[0], 0.5f);
+    QCOMPARE(f[1], -0.5f);
+    QCOMPARE(f[2], 0.0f);
+    QCOMPARE(f[3], 0.0f);
+    QVERIFY(SoundPlayer::fromStereo(stereo, 0, format).isEmpty());
 }
 
 void TestMainWindow::aFileTheDecodedViewDoesNotKnowSaysWhatItDoes() {
