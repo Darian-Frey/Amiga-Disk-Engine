@@ -11,7 +11,8 @@ project(ade-gui LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-find_package(Qt6 REQUIRED COMPONENTS Widgets)
+# Multimedia plays a sound a disk holds (F-033); everything else is Widgets.
+find_package(Qt6 REQUIRED COMPONENTS Widgets Multimedia)
 qt_standard_project_setup()
 
 set(ADE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/..")
@@ -45,6 +46,7 @@ qt_add_executable(ade-gui
     src/SurfaceView.cpp
     src/SegmentBar.cpp
     src/GraphView.cpp
+    src/SoundPlayer.cpp
     src/MainWindow.h
     src/ImageTree.h
     src/HexView.h
@@ -52,12 +54,13 @@ qt_add_executable(ade-gui
     src/SurfaceView.h
     src/SegmentBar.h
     src/GraphView.h
+    src/SoundPlayer.h
     src/Image.h
 )
 add_dependencies(ade-gui ade_bridge)
 
 target_include_directories(ade-gui PRIVATE "${ADE_ROOT}/bridge/include")
-target_link_libraries(ade-gui PRIVATE Qt6::Widgets "${ADE_LIB}" pthread dl m)
+target_link_libraries(ade-gui PRIVATE Qt6::Widgets Qt6::Multimedia "${ADE_LIB}" pthread dl m)
 
 # The engine is warning-clean under a far stricter set than this; the GUI
 # should not be the place standards slip.
@@ -77,6 +80,7 @@ if(Qt6Test_FOUND)
         src/SurfaceView.cpp
         src/SegmentBar.cpp
         src/GraphView.cpp
+        src/SoundPlayer.cpp
         src/MainWindow.h
         src/ImageTree.h
         src/HexView.h
@@ -84,6 +88,7 @@ if(Qt6Test_FOUND)
         src/SurfaceView.h
         src/SegmentBar.h
         src/GraphView.h
+        src/SoundPlayer.h
         src/Image.h
     )
     add_dependencies(ade-gui-tests ade_bridge)
@@ -128,7 +133,8 @@ if(Qt6Test_FOUND)
                                                      ADE_TEST_DEVICE="${ADE_TEST_DEVICE}"
                                                      ADE_TEST_DATFILES="${ADE_TEST_DATFILES}"
                                                      ADE_TEST_LOST="${ADE_TEST_LOST}")
-    target_link_libraries(ade-gui-tests PRIVATE Qt6::Widgets Qt6::Test "${ADE_LIB}" pthread dl m)
+    target_link_libraries(ade-gui-tests PRIVATE Qt6::Widgets Qt6::Multimedia Qt6::Test "${ADE_LIB}"
+                          pthread dl m)
     target_compile_options(ade-gui-tests PRIVATE -Wall -Wextra)
     add_test(NAME gui COMMAND ade-gui-tests)
     # No X server in CI, and none needed.

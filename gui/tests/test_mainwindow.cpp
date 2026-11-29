@@ -17,6 +17,7 @@
 #include "../src/MainWindow.h"
 #include "../src/GraphView.h"
 #include "../src/SegmentBar.h"
+#include "../src/SoundPlayer.h"
 
 #include <QApplication>
 #include <QLineEdit>
@@ -37,6 +38,7 @@
 #include <QDir>
 #include <QTabWidget>
 #include <cmath>
+#include <cstring>
 #include <QLabel>
 #include <QFontDatabase>
 #include <QHeaderView>
@@ -139,6 +141,8 @@ private slots:
     void aDiskWhoseFreeBlocksHoldAGameAsksBeforeWriting();
     void aDiskWithNothingToListSaysWhatItIs();
     void aFileTheDecodedViewDoesNotKnowSaysWhatItDoes();
+    void aSoundIsConvertedToWhatTheDeviceTakes();
+    void aSoundInTheDecodedViewCanBePlayedAndStopped();
     void theDiskRowShowsItsBootCodeAndAFolderSaysItHasNone();
     void anImageIsARootWithItsEntriesBeneath();
     void aFileSelectionFillsTheHexView();
@@ -3343,6 +3347,117 @@ void TestMainWindow::anIconIsDrawnTwiceAsTallAsWideInItsWorkbenchColours() {
     QCOMPARE(QColor(image2.pixel(0, 15)), QColor(0, 0, 0));
     QCOMPARE(QColor(image2.pixel(8, 0)), QColor(0xAA, 0xAA, 0xAA));
     QCOMPARE(QColor(image2.pixel(0, 16)), QColor(0xAA, 0xAA, 0xAA));
+}
+
+void TestMainWindow::aSoundIsConvertedToWhatTheDeviceTakes() {
+    const QByteArray samples = QByteArray::fromHex("007f8001");
+    // Its own rate, 16-bit: each sample 256 times as large.
+    QAudioFormat mono;
+    mono.setSampleRate(8000);
+    mono.setChannelCount(1);
+    mono.setSampleFormat(QAudioFormat::Int16);
+    const QByteArray wide = SoundPlayer::convert(samples, 8000, mono);
+    QCOMPARE(wide.size(), 8);
+    const auto at16 = [&wide](int i) {
+        qint16 v;
+        std::memcpy(&v, wide.constData() + 2 * i, 2);
+        return v;
+    };
+    QCOMPARE(at16(0), qint16(0));
+    QCOMPARE(at16(1), qint16(127 * 256));
+    QCOMPARE(at16(2), qint16(-32768));
+    QCOMPARE(at16(3), qint16(256));
+
+    // Twice the rate, two channels, floats: twice the frames, each in both
+    // channels, and the one between two samples half way along the line.
+    QAudioFormat stereo;
+    stereo.setSampleRate(16000);
+    stereo.setChannelCount(2);
+    stereo.setSampleFormat(QAudioFormat::Float);
+    const QByteArray f = SoundPlayer::convert(samples, 8000, stereo);
+    QCOMPARE(f.size(), 8 * 2 * 4);
+    const auto atF = [&f](int i) {
+        float v;
+        std::memcpy(&v, f.constData() + 4 * i, 4);
+        return v;
+    };
+    QCOMPARE(atF(0), atF(1));
+    QCOMPARE(atF(2), 127.0f / 256.0f);
+    QCOMPARE(atF(3), atF(2));
+    QCOMPARE(atF(4), 127.0f / 128.0f);
+
+    // Unsigned 8-bit: silence is 128.
+    QAudioFormat u8 = mono;
+    u8.setSampleFormat(QAudioFormat::UInt8);
+    QCOMPARE(SoundPlayer::convert(samples, 8000, u8), QByteArray::fromHex("80ff0081"));
+    // Nothing to convert, or no rate: nothing.
+    QVERIFY(SoundPlayer::convert({}, 8000, mono).isEmpty());
+    QVERIFY(SoundPlayer::convert(samples, 0, mono).isEmpty());
+}
+
+void TestMainWindow::aSoundInTheDecodedViewCanBePlayedAndStopped() {
+    // An IFF 8SVX sound: a second of silence at 8000 samples a second, so
+    // the test is not heard on a machine that has speakers.
+    const int count = 8000;
+    QByteArray vhdr(20, '\0');
+    vhdr[2] = char(count >> 8);
+    vhdr[3] = char(count & 0xFF);
+    vhdr[12] = char(8000 >> 8);
+    vhdr[13] = char(8000 & 0xFF);
+    vhdr[14] = 1;
+    vhdr[17] = 1;
+    const auto chunk = [](const char *id, const QByteArray &data) {
+        QByteArray c(id, 4);
+        const quint32 n = quint32(data.size());
+        for (int i = 3; i >= 0; --i) c += char(n >> (8 * i));
+        return c + data;
+    };
+    const QByteArray inner =
+        QByteArray("8SVX") + chunk("VHDR", vhdr) + chunk("BODY", QByteArray(count, '\0'));
+
+    QTemporaryDir dir;
+    const QString disk = blankDisk(dir, QStringLiteral("sounds.adf"));
+    const QString host = dir.filePath(QStringLiteral("beep.sfx"));
+    writeFile(host, chunk("FORM", inner));
+    MainWindow window;
+    window.setDiscardConfirmation([](const QString &) { return true; });
+    window.openImage(disk);
+    QCOMPARE(window.addFiles(browser(window)->topLevelItem(0), {host}), 1);
+    QTreeWidgetItem *row = childNamed(browser(window)->topLevelItem(0), QStringLiteral("beep.sfx"));
+    QVERIFY(row);
+
+    QTextBrowser *view = showDecoded(window, row);
+    QVERIFY(view);
+    const QString text = view->toPlainText();
+    QVERIFY2(text.contains(QStringLiteral("Play")), qPrintable(text));
+    QVERIFY2(text.contains(QStringLiteral("Stop")), qPrintable(text));
+    QVERIFY2(text.contains(QStringLiteral("1.00 seconds at 8,000 samples a second")) ||
+                 text.contains(QStringLiteral("1.00 seconds at 8000 samples a second")),
+             qPrintable(text));
+    QVERIFY2(view->toHtml().contains(QStringLiteral("ade-decoded:play/0")), "a link to play it");
+
+    // Played: through the audio output if there is one, and if not, saying
+    // so rather than failing quietly.
+    auto *player = window.findChild<SoundPlayer *>();
+    QVERIFY(player);
+    emit view->anchorClicked(QUrl(QStringLiteral("ade-decoded:play/0")));
+    const QString said = window.statusBar()->currentMessage();
+    if (player->isPlaying()) {
+        QCOMPARE(said, QStringLiteral("Playing the sound"));
+        emit view->anchorClicked(QUrl(QStringLiteral("ade-decoded:stop")));
+        QVERIFY(!player->isPlaying());
+        QCOMPARE(window.statusBar()->currentMessage(), QStringLiteral("Stopped"));
+        // Moving to another file stops it too.
+        emit view->anchorClicked(QUrl(QStringLiteral("ade-decoded:play/0")));
+        QVERIFY(player->isPlaying());
+        showDecoded(window, browser(window)->topLevelItem(0));
+        QVERIFY(!player->isPlaying());
+    } else {
+        QCOMPARE(said, QStringLiteral("There is no audio output to play it on"));
+    }
+    // A link to a sound that is not there does nothing.
+    emit view->anchorClicked(QUrl(QStringLiteral("ade-decoded:play/7")));
+    QVERIFY(!player->isPlaying());
 }
 
 void TestMainWindow::aFileTheDecodedViewDoesNotKnowSaysWhatItDoes() {

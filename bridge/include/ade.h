@@ -956,6 +956,16 @@ AdeBytes    ade_decoded_picture_caption(const AdeDecoded *decoded);
  * looks flattened. ADE_NOT_FOUND, both 0, when there is no picture. */
 AdeResult   ade_decoded_picture_pixel_shape(const AdeDecoded *decoded, uint32_t *width,
                                             uint32_t *height);
+/* What can be played of the file: one sound for an IFF 8SVX sound — its first
+ * octave, first channel — none for most files, nor for a compressed body. */
+size_t        ade_decoded_sound_count(const AdeDecoded *decoded);
+/* Sound `index`'s signed 8-bit samples, borrowed until the handle is freed,
+ * with their rate in samples a second and their count; NULL, both 0, past the
+ * end. */
+const int8_t *ade_decoded_sound(const AdeDecoded *decoded, size_t index, uint32_t *rate,
+                                size_t *count);
+/* Its name, UTF-8, borrowed: "The sound". */
+AdeBytes      ade_decoded_sound_name(const AdeDecoded *decoded, size_t index);
 void        ade_decoded_free(AdeDecoded *decoded);
 
 /* --- Writing into a disk (D-018) -----------------------------------------

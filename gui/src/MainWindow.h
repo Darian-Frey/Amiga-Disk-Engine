@@ -3,6 +3,7 @@
 #pragma once
 
 #include "Image.h"
+#include "SoundPlayer.h"
 
 #include <QMainWindow>
 #include <QSet>
@@ -87,6 +88,7 @@ class MainWindow : public QMainWindow {
 
 public:
     explicit MainWindow(QWidget *parent = nullptr);
+    ~MainWindow() override;
 
     // Open an image, adding it to whatever is already loaded. Failure is
     // reported through `errorOccurred` rather than shown here.
@@ -498,6 +500,10 @@ private:
     /// Gathers scrolling, opening and resizing into one pass over what is
     /// on screen, for the Workbench icons (F-039).
     QTimer *m_icons = nullptr;
+    /// Plays a sound the Decoded view shows (F-033).
+    SoundPlayer *m_player = nullptr;
+    /// The sounds of the file the Decoded view shows, for its Play link.
+    QVector<ade::Decoded::Sound> m_sounds;
     /// View ▸ Show deleted files.
     QAction *m_showDeleted = nullptr;
     /// Waits for typing to pause before marking the search's matches.

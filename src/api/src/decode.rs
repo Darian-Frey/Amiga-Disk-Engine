@@ -54,6 +54,39 @@ pub struct Picture {
     pub pixel_shape: (u8, u8),
 }
 
+/// A sound a file holds, to be played: signed 8-bit samples, as the Amiga's
+/// audio hardware took them, and the rate they are played at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sound {
+    /// What it is: "The sound", or an instrument's name.
+    pub name: String,
+    /// Samples a second.
+    pub rate: u32,
+    /// The samples, first to last.
+    pub samples: Vec<i8>,
+}
+
+/// The sounds a file holds that can be played — an IFF 8SVX sound's first
+/// octave, of its first channel — or none. A compressed body is not
+/// decoded, so it gives none, as it gives no waveform.
+#[must_use]
+pub fn sounds(bytes: &[u8]) -> Vec<Sound> {
+    if !svx::is_svx(bytes) {
+        return Vec::new();
+    }
+    let Ok(s) = svx::parse(bytes) else {
+        return Vec::new();
+    };
+    if s.rate == 0 || s.samples.is_empty() {
+        return Vec::new();
+    }
+    vec![Sound {
+        name: "The sound".to_owned(),
+        rate: u32::from(s.rate),
+        samples: s.samples,
+    }]
+}
+
 /// Why a file was not decoded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotDecoded(pub String);
@@ -701,7 +734,13 @@ impl Picture {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::indexing_slicing, reason = "tests")]
+#[allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::disallowed_methods,
+    reason = "tests, over bytes they build by hand rather than with the helpers that read them \
+              (C-001's exception)"
+)]
 mod tests {
     use super::*;
 
@@ -718,6 +757,44 @@ mod tests {
             p.argb.iter().all(|&px| px == 0),
             "an empty pointer is transparent"
         );
+    }
+
+    /// An IFF 8SVX sound, by hand: one octave of `body` at `rate`.
+    fn svx_bytes(rate: u16, compression: u8, body: &[u8]) -> Vec<u8> {
+        let mut vhdr = Vec::new();
+        vhdr.extend(u32::try_from(body.len()).unwrap().to_be_bytes());
+        vhdr.extend([0; 8]);
+        vhdr.extend(rate.to_be_bytes());
+        vhdr.extend([1, compression]);
+        vhdr.extend(0x0001_0000u32.to_be_bytes());
+        let mut inner = b"8SVX".to_vec();
+        for (id, data) in [(b"VHDR", &vhdr[..]), (b"BODY", body)] {
+            inner.extend(id);
+            inner.extend(u32::try_from(data.len()).unwrap().to_be_bytes());
+            inner.extend(data);
+            if data.len() % 2 == 1 {
+                inner.push(0);
+            }
+        }
+        let mut out = b"FORM".to_vec();
+        out.extend(u32::try_from(inner.len()).unwrap().to_be_bytes());
+        out.extend(inner);
+        out
+    }
+
+    #[test]
+    fn a_sound_can_be_played_at_its_own_rate() {
+        let s = sounds(&svx_bytes(11025, 0, &[0, 127, 0x80, 1]));
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].rate, 11025);
+        assert_eq!(s[0].samples, vec![0, 127, -128, 1]);
+        assert_eq!(s[0].name, "The sound");
+        // Nothing to play: compressed, silent of rate, empty, or no sound.
+        assert_eq!(sounds(&svx_bytes(11025, 1, &[0, 1])).len(), 0);
+        assert_eq!(sounds(&svx_bytes(0, 0, &[0, 1])).len(), 0);
+        assert_eq!(sounds(&svx_bytes(8000, 0, &[])).len(), 0);
+        assert_eq!(sounds(b"FORM\0\0\0\x04ILBM").len(), 0);
+        assert_eq!(sounds(b"FORM\0\0\0\x048SVX").len(), 0);
     }
 
     #[test]

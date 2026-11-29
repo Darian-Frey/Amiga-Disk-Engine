@@ -793,6 +793,66 @@ pub unsafe extern "C" fn ade_icon_image_free(icon: *mut AdeIconImage) {
     });
 }
 
+/// How many sounds a decoded file holds that can be played: one for an IFF
+/// 8SVX sound, none for most files.
+///
+/// # Safety
+/// `decoded` must be a live handle or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ade_decoded_sound_count(decoded: *const AdeDecoded) -> usize {
+    guard(0, || {
+        // SAFETY: the caller's contract; null is checked.
+        unsafe { decoded.as_ref() }.map_or(0, |d| d.sounds.len())
+    })
+}
+
+/// Sound `index`'s signed 8-bit samples, borrowed until the handle is freed,
+/// with their rate in samples a second and their count. Null, with both 0,
+/// past the end.
+///
+/// # Safety
+/// `decoded` must be a live handle or null; `rate` and `count` writable or
+/// null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ade_decoded_sound(
+    decoded: *const AdeDecoded,
+    index: usize,
+    rate: *mut u32,
+    count: *mut usize,
+) -> *const i8 {
+    guard(std::ptr::null(), || {
+        // SAFETY: the caller's contract; each is checked for null.
+        let sound = unsafe { decoded.as_ref() }.and_then(|d| d.sounds.get(index));
+        let (r, n, p) = sound.map_or((0, 0, std::ptr::null()), |s| {
+            (s.rate, s.samples.len(), s.samples.as_ptr())
+        });
+        if let Some(out) = unsafe { rate.as_mut() } {
+            *out = r;
+        }
+        if let Some(out) = unsafe { count.as_mut() } {
+            *out = n;
+        }
+        p
+    })
+}
+
+/// Sound `index`'s name, UTF-8, borrowed; empty past the end.
+///
+/// # Safety
+/// `decoded` must be a live handle or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ade_decoded_sound_name(
+    decoded: *const AdeDecoded,
+    index: usize,
+) -> AdeBytes {
+    guard(AdeBytes::empty(), || {
+        // SAFETY: the caller's contract; null is checked.
+        unsafe { decoded.as_ref() }
+            .and_then(|d| d.sounds.get(index))
+            .map_or_else(AdeBytes::empty, |s| AdeBytes::of(s.name.as_bytes()))
+    })
+}
+
 /// Release an image opened by [`ade_image_open`].
 ///
 /// # Safety
@@ -5276,6 +5336,8 @@ pub struct AdeDecoded {
     fields: Vec<ade_core::decode::Field>,
     picture: Option<ade_core::decode::Picture>,
     refusal: Vec<u8>,
+    /// What can be played of it.
+    sounds: Vec<ade_core::decode::Sound>,
 }
 
 /// Decode the file at `block` (F-033): what it says, in words. A file ADE
@@ -5300,18 +5362,21 @@ pub unsafe extern "C" fn ade_decoded_open(
         let Some((name, bytes)) = file else {
             return std::ptr::null_mut();
         };
+        let sounds = ade_core::decode::sounds(&bytes);
         let handle = match ade_core::decode::file(&name, &bytes) {
             Ok(d) => AdeDecoded {
                 title: d.title.into_bytes(),
                 fields: d.fields,
                 picture: d.picture,
                 refusal: Vec::new(),
+                sounds,
             },
             Err(why) => AdeDecoded {
                 title: Vec::new(),
                 fields: Vec::new(),
                 picture: None,
                 refusal: why.0.into_bytes(),
+                sounds,
             },
         };
         Box::into_raw(Box::new(handle))

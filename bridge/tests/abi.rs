@@ -1945,6 +1945,10 @@ fn a_program_on_the_disk_has_its_runs_and_takes_no_name_for_no_place() {
 }
 
 #[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one disk, each kind of file on it decoded in turn"
+)]
 fn preferences_on_the_disk_decode_and_anything_else_says_why_not() {
     use ade_core::layers::filesystem::edit;
     let when = ade_core::layers::filesystem::format::Stamp {
@@ -1975,6 +1979,22 @@ fn preferences_on_the_disk_decode_and_anything_else_says_why_not() {
         880,
         b"notes",
         b"plain",
+        when,
+    )
+    .unwrap();
+    // An IFF 8SVX sound: four samples at 11025 a second.
+    let mut svx = b"FORM\0\0\0\x2C8SVXVHDR\0\0\0\x14\0\0\0\x04".to_vec();
+    svx.extend([0; 8]);
+    svx.extend([0x2B, 0x11]); // 11025
+    svx.extend([1, 0, 0, 1, 0, 0]);
+    svx.extend(b"BODY\0\0\0\x04");
+    svx.extend([0, 127, 0x80, 1]);
+    let beep = edit::add_file(
+        &mut disk,
+        ade_core::layers::block::Geometry::DD_FLOPPY,
+        880,
+        b"beep.sfx",
+        &svx,
         when,
     )
     .unwrap();
@@ -2021,7 +2041,24 @@ fn preferences_on_the_disk_decode_and_anything_else_says_why_not() {
         assert_eq!(pixels[0], 0xFFFF_0000, "colour 17, opaque");
         assert_eq!(pixels[1], 0, "transparent");
         assert!(text(ade::ade_decoded_picture_caption(decoded)).contains("pointer"));
+        // Preferences are not a sound.
+        assert_eq!(ade::ade_decoded_sound_count(decoded), 0);
         ade::ade_decoded_free(decoded);
+
+        // A sound: its samples, as signed bytes, at the rate it gives.
+        let sound = ade::ade_decoded_open(image, ade::ADE_WHOLE_IMAGE, beep);
+        assert!(!sound.is_null());
+        assert_eq!(ade::ade_decoded_sound_count(sound), 1);
+        let (mut rate, mut n) = (0u32, 0usize);
+        let samples = ade::ade_decoded_sound(sound, 0, &raw mut rate, &raw mut n);
+        assert_eq!((rate, n), (11025, 4));
+        assert_eq!(std::slice::from_raw_parts(samples, n), [0, 127, -128, 1]);
+        assert_eq!(text(ade::ade_decoded_sound_name(sound, 0)), "The sound");
+        // Past the end: nothing, and both counts 0.
+        assert!(ade::ade_decoded_sound(sound, 1, &raw mut rate, &raw mut n).is_null());
+        assert_eq!((rate, n), (0, 0));
+        assert_eq!(ade::ade_decoded_sound_name(sound, 1).len, 0);
+        ade::ade_decoded_free(sound);
 
         // A text file is not one ADE decodes: a reason, no fields, no picture.
         let refused = ade::ade_decoded_open(image, ade::ADE_WHOLE_IMAGE, plain);
@@ -2036,6 +2073,17 @@ fn preferences_on_the_disk_decode_and_anything_else_says_why_not() {
         assert!(ade::ade_decoded_open(std::ptr::null(), 0, 0).is_null());
         assert_eq!(ade::ade_decoded_count(std::ptr::null()), 0);
         assert_eq!(ade::ade_decoded_title(std::ptr::null()).len, 0);
+        assert_eq!(ade::ade_decoded_sound_count(std::ptr::null()), 0);
+        assert!(
+            ade::ade_decoded_sound(
+                std::ptr::null(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut()
+            )
+            .is_null()
+        );
+        assert_eq!(ade::ade_decoded_sound_name(std::ptr::null(), 0).len, 0);
         assert!(
             ade::ade_decoded_picture(std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut())
                 .is_null()

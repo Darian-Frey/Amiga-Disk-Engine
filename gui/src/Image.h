@@ -201,6 +201,13 @@ struct Decoded {
     QSize pixelShape{1, 1};
     /// False when the file could not be read at all.
     bool read = false;
+    /// What can be played of it: signed 8-bit samples and their rate.
+    struct Sound {
+        QString name;
+        quint32 rate = 0;
+        QByteArray samples;
+    };
+    QVector<Sound> sounds;
 };
 
 /// Take an engine decoding into Qt types, freeing it.
@@ -233,6 +240,15 @@ inline Decoded takeDecoded(AdeDecoded *raw) {
         if (ade_decoded_picture_pixel_shape(raw, &pw, &ph) == ADE_OK && pw > 0 && ph > 0) {
             out.pixelShape = QSize(static_cast<int>(pw), static_cast<int>(ph));
         }
+    }
+    for (size_t i = 0; i < ade_decoded_sound_count(raw); ++i) {
+        uint32_t rate = 0;
+        size_t count = 0;
+        const int8_t *samples = ade_decoded_sound(raw, i, &rate, &count);
+        if (!samples || count == 0) continue;
+        out.sounds.append({QString::fromUtf8(bytes(ade_decoded_sound_name(raw, i))), rate,
+                           QByteArray(reinterpret_cast<const char *>(samples),
+                                      static_cast<qsizetype>(count))});
     }
     ade_decoded_free(raw);
     return out;

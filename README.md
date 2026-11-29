@@ -40,7 +40,7 @@ cargo run -p ade-cli -- partition grow filled.hdf DH1 rest --output=grown.hdf  #
 cargo run -p ade-cli -- specs filled.hdf --partition=DH1   # what one partition needs
 ```
 
-The GUI needs Qt6 and CMake, which invokes Cargo for the bridge itself:
+The GUI needs Qt6 (with Qt Multimedia) and CMake, which invokes Cargo for the bridge itself:
 
 ```bash
 cmake -S gui -B gui/build -DCMAKE_BUILD_TYPE=Release && cmake --build gui/build

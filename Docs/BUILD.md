@@ -17,7 +17,7 @@ Settled by D-001 and D-002:
 
 - **Rust** toolchain — core and CLI. Cargo workspace of `ade-*` crates, one per pipeline layer.
 - **C-ABI bridge** — `cdylib` exposing the core to the GUI (D-001, the Pontus pattern).
-- **Qt6** — GUI only, from Phase 5. Built via CMake against the bridge.
+- **Qt6** — GUI only, from Phase 5, with Qt Multimedia for playing sounds (`qt6-base-dev qt6-multimedia-dev` on Debian and Ubuntu). Built via CMake against the bridge.
 - **libz** — ADZ/HDZ gzip containers.
 - **CAPS** — optional and licence-gated, IPF-read only (C-003).
 
@@ -61,7 +61,7 @@ Tests build optimised (`[profile.test] opt-level = 2` in the root `Cargo.toml`),
 
 ## The GUI
 
-Qt6 6.4 or later, and CMake 3.19 or later. CMake invokes `cargo` for the
+Qt6 6.4 or later with Qt Multimedia, and CMake 3.19 or later. CMake invokes `cargo` for the
 bridge itself, so this is the only command needed:
 
 ```bash

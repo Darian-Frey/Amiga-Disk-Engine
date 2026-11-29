@@ -431,6 +431,14 @@ int treePaneWidth(const QTreeWidget &tree) {
 
 }  // namespace
 
+// The player goes first, while the window is whole: an audio sink's
+// destructor can run the event loop, which must not reach widgets already
+// half destroyed.
+MainWindow::~MainWindow() {
+    delete m_player;
+    m_player = nullptr;
+}
+
 MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     setWindowTitle(QStringLiteral("Amiga Disk Engine"));
     setAcceptDrops(true);
@@ -810,6 +818,27 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     m_decoded->setObjectName(QStringLiteral("decoded"));
     m_decoded->setOpenLinks(false);
     m_views->addTab(m_decoded, QStringLiteral("Decoded"));
+    // A sound it shows can be played (F-033): its Play and Stop are links.
+    m_player = new SoundPlayer(this);
+    connect(m_decoded, &QTextBrowser::anchorClicked, this, [this](const QUrl &url) {
+        const QString what = url.toString();
+        if (what == QStringLiteral("ade-decoded:stop")) {
+            m_player->stop();
+            return;
+        }
+        const QString prefix = QStringLiteral("ade-decoded:play/");
+        if (!what.startsWith(prefix)) return;
+        const int index = what.mid(prefix.size()).toInt();
+        if (index < 0 || index >= m_sounds.size()) return;
+        const ade::Decoded::Sound &sound = m_sounds.at(index);
+        if (m_player->play(sound.samples, sound.rate)) {
+            statusBar()->showMessage(QStringLiteral("Playing %1").arg(sound.name.toLower()));
+        } else {
+            statusBar()->showMessage(QStringLiteral("There is no audio output to play it on"));
+        }
+    });
+    connect(m_player, &SoundPlayer::finished, this,
+            [this] { statusBar()->showMessage(QStringLiteral("Stopped")); });
 
     connect(m_views, &QTabWidget::currentChanged, this, [this] {
         fillVisiblePreview();
@@ -4651,6 +4680,9 @@ QImage swatch(QRgb colour, const QPalette &palette) {
 void MainWindow::refreshDecoded() {
     if (!m_decodedStale || !m_decoded) return;
     m_decodedStale = false;
+    // Another file: what was playing stops, and its sounds go with it.
+    if (m_player) m_player->stop();
+    m_sounds.clear();
     const auto say = [this](const QString &why) {
         m_decoded->setHtml(QStringLiteral("<p>%1</p>").arg(why.toHtmlEscaped()));
     };
@@ -4685,6 +4717,19 @@ void MainWindow::refreshDecoded() {
                                            pixelArt(decoded.picture, m_decoded->palette(), decoded.pixelShape));
         html += QStringLiteral("<p><img src='%1'><br>%2</p>")
                     .arg(url.toString(), decoded.caption.toHtmlEscaped());
+    }
+    // A sound, to be heard: played at the rate the file gives (F-033).
+    m_sounds = decoded.sounds;
+    for (int i = 0; i < m_sounds.size(); ++i) {
+        const ade::Decoded::Sound &sound = m_sounds.at(i);
+        const double seconds = double(sound.samples.size()) / double(std::max(1u, sound.rate));
+        html += QStringLiteral("<p><a href='ade-decoded:play/%1'>\u25B6 Play</a>&nbsp;&nbsp;"
+                               "<a href='ade-decoded:stop'>\u25A0 Stop</a>&nbsp;&nbsp;%2: %3 "
+                               "seconds at %4 samples a second</p>")
+                    .arg(i)
+                    .arg(sound.name.toHtmlEscaped())
+                    .arg(QLocale().toString(seconds, 'f', 2))
+                    .arg(QLocale().toString(sound.rate));
     }
     html += QStringLiteral("<table cellspacing='0' cellpadding='2'>");
     QString group;
