@@ -410,3 +410,55 @@ fn info_counts_a_partitions_own_blocks_beside_its_block_size() {
     assert!(out.contains("block 8256 + 2048 x 2048 bytes"), "{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn help_after_a_command_is_its_usage_and_never_a_file() {
+    // BUG-033: `ade create --help` made an 880 KB disk called `--help`, and
+    // the reading commands looked for an image of that name.
+    let dir = scratch("help");
+    let at = |args: &[&str]| {
+        let out = Command::new(ade())
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .expect("ade runs");
+        (
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            out.status.code(),
+        )
+    };
+    for args in [
+        &["create", "--help"][..],
+        &["create", "-h"],
+        &["create", "out.adf", "--help"],
+        &["ls", "disk.adf", "-h"],
+        &["put", "--help"],
+    ] {
+        let (out, code) = at(args);
+        assert_eq!(code, Some(0), "{args:?}");
+        assert!(
+            out.contains(&format!("ade {} ", args[0])),
+            "{args:?}: {out}"
+        );
+        assert!(
+            !out.contains("ade wipe "),
+            "{args:?}: only its own lines\n{out}"
+        );
+    }
+    let left: Vec<_> = fs::read_dir(&dir).unwrap().collect();
+    assert!(left.is_empty(), "nothing written: {left:?}");
+
+    // A command `ade` does not have: the whole usage, still exit 0.
+    let (out, code) = at(&["frobnicate", "--help"]);
+    assert_eq!(code, Some(0));
+    assert!(
+        out.contains("ade wipe ") && out.contains("ade info "),
+        "{out}"
+    );
+
+    // After `--`, a name is a name: a disk can still be called `-h`.
+    let (_, code) = at(&["create", "--", "-h"]);
+    assert_eq!(code, Some(0));
+    assert!(dir.join("-h").is_file());
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -136,6 +136,9 @@ enum Format {
 )]
 struct Args {
     command: String,
+    /// `--help` or `-h` was given: print the command's usage and do nothing
+    /// else (BUG-033).
+    help: bool,
     positional: Vec<String>,
     format: Format,
     /// Which partition of a hard disk to act on, by name or index.
@@ -278,6 +281,25 @@ fn text_option<const N: usize>(arg: &str, slots: [(&str, &mut Option<String>); N
     false
 }
 
+/// The arguments before `--` but `--help` and `-h`; those after it, which
+/// are names however they begin — how a file called `-h` is named; and
+/// whether help was asked for. Help is never a path: `ade create --help`
+/// made a disk called `--help` (BUG-033).
+fn split_names(mut raw: Vec<String>) -> (Vec<String>, Vec<String>, bool) {
+    let names = match raw.iter().position(|a| a == "--") {
+        Some(at) => {
+            let names = raw.split_off(at.saturating_add(1));
+            raw.pop();
+            names
+        }
+        None => Vec::new(),
+    };
+    let before = raw.len();
+    raw.retain(|a| a != "--help" && a != "-h");
+    let help = raw.len() != before;
+    (raw, names, help)
+}
+
 fn parse_args(raw: Vec<String>) -> Result<Args, String> {
     let mut positional: Vec<String> = Vec::new();
     let mut format = Format::Text;
@@ -302,6 +324,7 @@ fn parse_args(raw: Vec<String>) -> Result<Args, String> {
     let mut output: Option<PathBuf> = None;
     let mut datfiles: Option<PathBuf> = None;
     let mut view: Option<ade_core::disasm::View> = None;
+    let (raw, names, help) = split_names(raw);
     for arg in raw {
         if take_view(&arg, &mut view)?
             || take_partition(&arg, &mut partitions)
@@ -338,11 +361,12 @@ fn parse_args(raw: Vec<String>) -> Result<Args, String> {
             other if other.starts_with("--output=") => {
                 output = Some(PathBuf::from(other.trim_start_matches("--output=")));
             }
-            "--version" | "-V" | "--help" | "-h" => positional.push(arg),
+            "--version" | "-V" => positional.push(arg),
             other if other.starts_with("--") => return Err(format!("unknown option: {other}")),
             _ => positional.push(arg),
         }
     }
+    positional.extend(names);
     let command = if positional.is_empty() {
         String::new()
     } else {
@@ -350,6 +374,7 @@ fn parse_args(raw: Vec<String>) -> Result<Args, String> {
     };
     Ok(Args {
         command,
+        help,
         positional,
         format,
         hash,
@@ -386,6 +411,10 @@ fn main() -> ExitCode {
             return ExitCode::from(EXIT_USAGE);
         }
     };
+    if args.help {
+        command_usage(&args.command);
+        return ExitCode::from(EXIT_CLEAN);
+    }
     if let Some(refused) = refuse_standard_output(&args) {
         return refused;
     }
@@ -488,10 +517,6 @@ fn dispatch(args: &Args) -> ExitCode {
             let _ = out.flush();
             ExitCode::from(EXIT_CLEAN)
         }
-        ("--help" | "-h", 0) => {
-            usage();
-            ExitCode::from(EXIT_CLEAN)
-        }
         _ => {
             usage();
             ExitCode::from(EXIT_USAGE)
@@ -571,6 +596,37 @@ fn usage() {
         format!("ade {} — Amiga Disk Engine", ade_core::version()),
         String::new(),
         "USAGE:".to_owned(),
+    ];
+    lines.extend(usage_entries());
+    lines.extend(options());
+    emit_lines(&mut std::io::stdout().lock(), &lines);
+}
+
+/// The usage of one command — its lines of [`usage`] and the options — or
+/// all of it for no command or one `ade` does not have.
+fn command_usage(command: &str) {
+    let own = format!("    ade {command} ");
+    let entries: Vec<String> = usage_entries()
+        .into_iter()
+        .filter(|line| !command.is_empty() && line.starts_with(&own))
+        .collect();
+    if entries.is_empty() {
+        usage();
+        return;
+    }
+    let mut lines = vec![
+        format!("ade {} — Amiga Disk Engine", ade_core::version()),
+        String::new(),
+        "USAGE:".to_owned(),
+    ];
+    lines.extend(entries);
+    lines.extend(options());
+    emit_lines(&mut std::io::stdout().lock(), &lines);
+}
+
+/// One line a command, as `ade --help` lists them.
+fn usage_entries() -> Vec<String> {
+    vec![
         "    ade info <image>                   inspect a disk image".to_owned(),
         "    ade check <image>                  full health report (F-010)".to_owned(),
         "    ade ls <image> [path]              list a directory".to_owned(),
@@ -634,9 +690,7 @@ fn usage() {
             .to_owned(),
         "    ade consolidate <a> <b> [...]      what several dumps agree on (F-008)".to_owned(),
         "    ade --version".to_owned(),
-    ];
-    lines.extend(options());
-    emit_lines(&mut std::io::stdout().lock(), &lines);
+    ]
 }
 
 /// The help's options and exit codes.
@@ -644,13 +698,15 @@ fn options() -> Vec<String> {
     vec![
         String::new(),
         "OPTIONS:".to_owned(),
+        "    --help, -h      after a command, that command's usage alone".to_owned(),
+        "    --              what follows is a name, even one beginning with -".to_owned(),
         "    --format=text   human-readable (default); layout is not stable".to_owned(),
         "    --format=json   machine-readable; field names and fault codes are stable".to_owned(),
         "    --partition=P   which partition of a hard disk, by name (DH0) or index (0):"
             .to_owned(),
         "                    check, ls, extract, disasm, annotate, decode, find, scan, layout"
             .to_owned(),
-        "                    and carve, and every edit, which needs it on a partitioned disk;"
+        "                    specs and carve, and every edit, which needs it on a partitioned disk;"
             .to_owned(),
         "                    create takes one per partition to make (NAME:SIZE[:TYPE[:VOLUME]]);"
             .to_owned(),

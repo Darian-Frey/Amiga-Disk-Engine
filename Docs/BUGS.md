@@ -10,10 +10,12 @@ Severity vocabulary: low | medium | high.
 
 ## Open
 
+## Fixed
+
 ### BUG-033 `ade create --help` makes a blank floppy called `--help`
 **Severity:** low
-**Status:** open
-**Found:** 2026-11-29, measuring Scale: a disk named `--help` was left in the repository root.
+**Status:** fixed
+**Found:** 2026-11-29, measuring Scale: a disk named `--help` was left in the repository root. **Fixed** the same day.
 **Where:** [cli/src/main.rs](../cli/src/main.rs), argument parsing; every command but `ade --help` itself.
 
 **What is wrong.** No command knows `--help` or `-h`. `ade create --help` and `ade create -h` take it as the output path and write an 880 KB blank disk of that name, exit 0. The reading commands take it as the image: `ade ls --help` and `ade info --help` say *--help: No such file or directory* and exit 3, and `ade put --help` exits 2 with its usage. Only a bare `ade --help` prints help.
@@ -22,7 +24,8 @@ Severity vocabulary: low | medium | high.
 
 **Correct behaviour.** `--help` and `-h` after any command print that command's usage and exit 0, and are never taken as a path; a path that begins with `-` is given as `./-name`, or after `--`.
 
-## Fixed
+**The fix.** `--help` and `-h` anywhere after a command print that command's lines of the usage and the options, exit 0, and write nothing; for a command `ade` does not have, the whole usage. `--` ends the options, so `ade create -- -h` still makes a disk called `-h`. Checked by `cli/tests/create.rs`, which fails with the old handling restored.
+
 
 ### BUG-036 `ade info` gives a partition of larger blocks four, eight or sixteen times its size
 **Severity:** low
