@@ -227,18 +227,20 @@ Neither run is the F-001 bar, which requires a fuzz corpus rather than well-form
 
 ## Phase 7 — The file tree
 **Goal:** The tree on the left of the window says more at a glance and reads more easily: what each disk and partition is and whether it is healthy, how full it is, what each file is — down to its own Workbench icon — and what has changed, been deleted or matched a search. Presentation only: nothing here changes what ADE reads or writes.
-**Status:** Not started — asked for 2026-11-29, from fifteen suggestions made that day after a look at the tree as it stands (a screenshot with Workbench 3.1 and a two-partition disk open).
+**Status:** In progress — Stage 1 delivered 2026-11-29. Asked for 2026-11-29, from fifteen suggestions made that day after a look at the tree as it stands (a screenshot with Workbench 3.1 and a two-partition disk open).
 **Features in scope:** F-039 (new)
 
 **Where it stands (2026-11-29):** four columns — Name, Size, Modified, Protection — banded rows, file-kind icons from the desktop theme, partitions as bold rows, folders read when opened, children sorted by name. Disk and partition rows have no icon; sizes are raw bytes; a disk row runs name, container, volume and size together in bold and elides; nothing shows unsaved edits, health, free space, links, comments or deleted files; headers do not sort; an empty tree is blank.
 
 **Stage 1 — Looks (the window alone).** No engine or ABI change.
-- [ ] **Icons for disks and partitions** (suggestion 1): a floppy, a hard disk, a partition, and a partition ADE cannot read, from the desktop theme with the style's as fallback, as file kinds already are.
-- [ ] **Readable sizes** (2): thousands separators or KB / MB by magnitude, the exact bytes in the tooltip; folders show how many entries they hold.
-- [ ] **A lighter disk row** (3): the name bold, the container, volume and size after it in a quieter colour derived from the palette, so it holds in a dark theme too; the full line stays in the tooltip and status bar.
-- [ ] **Fixed-width Protection and Modified** (4): the system's fixed font for both columns, unset protection flags dimmed so the set ones stand out.
-- [ ] **Unsaved edits marked** (5): a disk with edits no save has captured carries a mark on its row, cleared by a save and restored by Undo back past it.
-- [ ] **An empty-tree hint** (15): with nothing open, the tree says to drop disk images on it or use File ▸ Open.
+- [x] **Icons for disks and partitions** (suggestion 1): a floppy, a hard disk, a partition, and a partition ADE cannot read, from the desktop theme with the style's as fallback, as file kinds already are.
+- [x] **Readable sizes** (2): thousands separators or KB / MB by magnitude, the exact bytes in the tooltip; folders show how many entries they hold.
+- [x] **A lighter disk row** (3): the name bold, the container, volume and size after it in a quieter colour derived from the palette, so it holds in a dark theme too; the full line stays in the tooltip and status bar.
+- [x] **Fixed-width Protection and Modified** (4): the system's fixed font for both columns, unset protection flags dimmed so the set ones stand out.
+- [x] **Unsaved edits marked** (5): a disk with edits no save has captured carries a mark on its row, cleared by a save and restored by Undo back past it.
+- [x] **An empty-tree hint** (15): with nothing open, the tree says to drop disk images on it or use File ▸ Open.
+
+  *Stage 1 delivered 2026-11-29.* A delegate draws a disk or partition row's name bold and its details in a colour mixed from the palette's text and background, an unsaved disk's ● in the palette's link colour, and protection flags with the dashes dimmed; the window marks which part of a row is its name. Sizes are bytes up to a kilobyte, then KB, MB, GB in units of 1,024 — Qt's own formatter writes "kB" — with the exact count, grouped by the locale, in the tooltip and the number kept for Stage 2's sorting. A folder shows how many entries it holds once it has been read, never before, so no folder is read to count it. Icons are the desktop theme's (`media-floppy`, `drive-harddisk`), the style's behind them; under Mint-Y the theme's hard disk is a pale drive that reads lightly at 16 pixels on a dark background, kept because it is what the person's other file views show. Checked by `theTreeSaysMoreAtAGlance` — which fails with the unsaved mark removed — and by screenshots in a light and a dark palette and of the window under the desktop theme.
 
 **Stage 2 — What the engine already knows.** Read from calls the window has; at most small wrappers in `Image.h`.
 - [ ] **Health badges** (6): a disk or partition whose health report has warnings or errors carries a badge on its icon, its findings counted in the tooltip — from the report the handle already holds, refreshed after each edit.

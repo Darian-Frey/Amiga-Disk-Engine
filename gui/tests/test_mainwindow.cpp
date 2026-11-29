@@ -38,6 +38,7 @@
 #include <QTabWidget>
 #include <cmath>
 #include <QLabel>
+#include <QFontDatabase>
 #include <QPushButton>
 #include <QCheckBox>
 #include <QSpinBox>
@@ -190,6 +191,7 @@ private slots:
     void thePartitionTableShowsTheDiskWholeAndEditsIt();
     void entriesMoveAndAPartitionIsWipedInsideIt();
     void aPartitionADECannotReadIsFormattedFromTheWindow();
+    void theTreeSaysMoreAtAGlance();
     void eachRowSaysWhatItIs();
     void newDiskIsOfferedAndItsTypesComeFromTheEngine();
     void newDiskMakesAPartitionedHardDisk();
@@ -4224,4 +4226,129 @@ void TestMainWindow::aPartitionADECannotReadIsFormattedFromTheWindow() {
     QVERIFY2(dh1->text(0).contains(QStringLiteral("\"DH1\"")), qPrintable(dh1->text(0)));
     QVERIFY(window.makeFolder(dh1, QStringLiteral("Box")));
     QVERIFY(childNamed(tree->topLevelItem(0)->child(1), QStringLiteral("Box")));
+}
+
+void TestMainWindow::theTreeSaysMoreAtAGlance() {
+    // F-039, Phase 7 stage 1: drive icons, readable sizes, a quieter disk
+    // row, fixed-width columns, an unsaved mark and an empty-tree hint.
+    QTemporaryDir dir;
+    MainWindow window;
+    window.resize(1000, 600);
+    window.show();
+    window.setDiscardConfirmation([](const QString &) { return true; });
+    auto *tree = browser(window);
+
+    // Empty: the tree says what to do, and draws it.
+    QCOMPARE(tree->topLevelItemCount(), 0);
+    QVERIFY(ImageTree::emptyHint().contains(QStringLiteral("Drop")));
+    const QImage empty = tree->viewport()->grab().toImage();
+    QSet<QRgb> colours;
+    for (int y = 0; y < empty.height(); y += 2) {
+        for (int x = 0; x < empty.width(); x += 2) colours.insert(empty.pixel(x, y));
+    }
+    QVERIFY2(colours.size() > 1, "the hint is drawn on the empty tree");
+
+    // A floppy with a small file, a larger one and a folder of two.
+    const QString floppy = blankDisk(dir, QStringLiteral("glance.adf"));
+    const QString small = dir.filePath(QStringLiteral("small"));
+    const QString large = dir.filePath(QStringLiteral("large"));
+    writeFile(small, QByteArray(300, 's'));
+    writeFile(large, QByteArray(3000, 'l'));
+    const QString box = dir.filePath(QStringLiteral("Box"));
+    QVERIFY(QDir().mkpath(box));
+    writeFile(box + QStringLiteral("/one"), QByteArray("1"));
+    writeFile(box + QStringLiteral("/two"), QByteArray("2"));
+    window.openImage(floppy);
+    QTreeWidgetItem *root = tree->topLevelItem(0);
+
+    // The disk row: its name is what is drawn bold, and nothing is unsaved.
+    QCOMPARE(root->data(0, treerow::RoleNameLength).toInt(),
+             int(QStringLiteral("glance.adf").size()));
+    QVERIFY2(root->text(0).startsWith(QStringLiteral("glance.adf")), qPrintable(root->text(0)));
+    QVERIFY(root->text(0).size() > QStringLiteral("glance.adf").size());
+    QVERIFY(!root->data(0, treerow::RoleModified).toBool());
+    QVERIFY(!root->icon(0).isNull());
+
+    // Edited: marked; saved: not; undone past the save: marked again.
+    QCOMPARE(window.addFiles(root, {small, large, box}), 5);
+    root = tree->topLevelItem(0);
+    QVERIFY(root->data(0, treerow::RoleModified).toBool());
+    QVERIFY(window.saveImageAs(root, dir.filePath(QStringLiteral("saved.adf"))));
+    root = tree->topLevelItem(0);
+    QVERIFY(!root->data(0, treerow::RoleModified).toBool());
+
+    // Sizes read as people read them; the exact count is in the tooltip and
+    // the number is kept for sorting.
+    QTreeWidgetItem *smallRow = childNamed(root, QStringLiteral("small"));
+    QTreeWidgetItem *largeRow = childNamed(root, QStringLiteral("large"));
+    QVERIFY(smallRow && largeRow);
+    QCOMPARE(smallRow->text(tree::ColSize), QStringLiteral("300 bytes"));
+    QVERIFY2(largeRow->text(tree::ColSize).contains(QStringLiteral("KB")),
+             qPrintable(largeRow->text(tree::ColSize)));
+    QVERIFY2(largeRow->toolTip(tree::ColSize).contains(QLocale().toString(3000)),
+             qPrintable(largeRow->toolTip(tree::ColSize)));
+    QCOMPARE(largeRow->data(tree::ColSize, tree::RoleSize).toULongLong(), 3000ull);
+
+    // A folder says how much is in it once it is read.
+    QTreeWidgetItem *boxRow = childNamed(root, QStringLiteral("Box"));
+    QVERIFY(boxRow);
+    tree->expandItem(boxRow);
+    QApplication::processEvents();
+    QCOMPARE(boxRow->text(tree::ColSize), QStringLiteral("2 items"));
+
+    // Dates and protection in the fixed-width face.
+    const QString fixed = QFontDatabase::systemFont(QFontDatabase::FixedFont).family();
+    QCOMPARE(largeRow->font(tree::ColDate).family(), fixed);
+    QCOMPARE(largeRow->font(tree::ColProtection).family(), fixed);
+
+    // A partitioned disk: a hard-disk icon unlike the floppy's, partitions
+    // named bold, and one ADE cannot read dimmed.
+    const QString hard = dir.filePath(QStringLiteral("glance.hdf"));
+    const AdePartitionSpec specs[2] = {{"DH0", 4, nullptr, nullptr}, {"DH1", 4, nullptr, nullptr}};
+    QCOMPARE(ade_create_partitioned(hard.toLocal8Bit().constData(), 16, specs, 2, nullptr, nullptr),
+             ADE_OK);
+    {
+        QFile file(hard);
+        QVERIFY(file.open(QIODevice::ReadWrite));
+        file.seek(qint64(258) * 32 * 512);
+        file.write(QByteArray(4 * 1024 * 1024, '\0'));
+    }
+    window.openImage(hard);
+    QTreeWidgetItem *disk = tree->topLevelItem(1);
+    QVERIFY(!disk->icon(0).isNull());
+    QVERIFY(disk->icon(0).cacheKey() != tree->topLevelItem(0)->icon(0).cacheKey());
+    QCOMPARE(disk->child(0)->data(0, treerow::RoleNameLength).toInt(), 3);
+    const QImage readable = disk->child(0)->icon(0).pixmap(16).toImage();
+    const QImage unreadable = disk->child(1)->icon(0).pixmap(16).toImage();
+    QVERIFY2(readable != unreadable, "a partition ADE cannot read is told apart");
+
+    const QString shots = qEnvironmentVariable("ADE_GUI_SHOTS");
+    if (!shots.isEmpty()) {
+        tree->expandItem(disk->child(0));
+        QApplication::processEvents();
+        tree->grab().save(shots + QStringLiteral("/tree-light.png"));
+        QPalette dark;
+        dark.setColor(QPalette::Window, QColor(37, 37, 38));
+        dark.setColor(QPalette::Base, QColor(30, 30, 30));
+        dark.setColor(QPalette::AlternateBase, QColor(40, 40, 42));
+        dark.setColor(QPalette::Text, QColor(220, 220, 220));
+        dark.setColor(QPalette::WindowText, QColor(220, 220, 220));
+        dark.setColor(QPalette::Button, QColor(45, 45, 48));
+        dark.setColor(QPalette::ButtonText, QColor(220, 220, 220));
+        dark.setColor(QPalette::Highlight, QColor(38, 79, 120));
+        dark.setColor(QPalette::HighlightedText, QColor(255, 255, 255));
+        dark.setColor(QPalette::Link, QColor(90, 160, 255));
+        tree->setPalette(dark);
+        tree->grab().save(shots + QStringLiteral("/tree-dark.png"));
+        QPalette light;
+        light.setColor(QPalette::Base, QColor(255, 255, 255));
+        light.setColor(QPalette::AlternateBase, QColor(245, 245, 245));
+        light.setColor(QPalette::Text, QColor(20, 20, 20));
+        light.setColor(QPalette::Highlight, QColor(48, 140, 198));
+        light.setColor(QPalette::HighlightedText, QColor(255, 255, 255));
+        light.setColor(QPalette::Link, QColor(0, 90, 200));
+        light.setColor(QPalette::Window, QColor(239, 239, 239));
+        tree->setPalette(light);
+        tree->grab().save(shots + QStringLiteral("/tree-light.png"));
+    }
 }

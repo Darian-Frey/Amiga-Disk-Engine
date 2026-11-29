@@ -5,7 +5,9 @@
 #include <QDragMoveEvent>
 #include <QDropEvent>
 #include <QFile>
+#include <QApplication>
 #include <QMimeData>
+#include <QPainter>
 #include <QTemporaryDir>
 #include <QUrl>
 
@@ -25,6 +27,96 @@ ImageTree::ImageTree(QWidget *parent) : QTreeWidget(parent) {
     setDragEnabled(true);
     setDragDropMode(QAbstractItemView::DragOnly);
     setSelectionMode(QAbstractItemView::ExtendedSelection);
+    setItemDelegate(new TreeRowDelegate(this));
+}
+
+QString ImageTree::emptyHint() {
+    return QStringLiteral("Drop Amiga disk images here,\nor use File \u25B8 Open.");
+}
+
+void ImageTree::paintEvent(QPaintEvent *event) {
+    QTreeWidget::paintEvent(event);
+    if (topLevelItemCount() > 0) return;
+    // A blank panel says nothing about what to do with it.
+    QPainter painter(viewport());
+    painter.setPen(palette().color(QPalette::Disabled, QPalette::Text));
+    painter.drawText(viewport()->rect(), Qt::AlignCenter, emptyHint());
+}
+
+QColor TreeRowDelegate::quiet(const QColor &ink, const QColor &ground) {
+    const auto mix = [](int a, int b) { return (a * 55 + b * 45) / 100; };
+    return {mix(ink.red(), ground.red()), mix(ink.green(), ground.green()),
+            mix(ink.blue(), ground.blue())};
+}
+
+void TreeRowDelegate::paint(QPainter *painter, const QStyleOptionViewItem &option,
+                            const QModelIndex &index) const {
+    const QVariant split = index.data(treerow::RoleNameLength);
+    const bool modified = index.data(treerow::RoleModified).toBool();
+    const bool protection = index.column() == treerow::ProtectionColumn;
+    if (!split.isValid() && !modified && !protection) {
+        QStyledItemDelegate::paint(painter, option, index);
+        return;
+    }
+    QStyleOptionViewItem opt(option);
+    initStyleOption(&opt, index);
+    const QString text = opt.text;
+    // The style draws the background, selection, icon and focus; the text is
+    // drawn here, in its parts.
+    opt.text.clear();
+    const QWidget *widget = opt.widget;
+    QStyle *style = widget ? widget->style() : QApplication::style();
+    style->drawControl(QStyle::CE_ItemViewItem, &opt, painter, widget);
+
+    const bool selected = (opt.state & QStyle::State_Selected) != 0;
+    const QPalette::ColorGroup group =
+        (opt.state & QStyle::State_Enabled) ? QPalette::Normal : QPalette::Disabled;
+    const QColor ink = opt.palette.color(group, selected ? QPalette::HighlightedText
+                                                         : QPalette::Text);
+    const QColor ground = opt.palette.color(group, selected ? QPalette::Highlight
+                                                            : QPalette::Base);
+    const QColor dim = quiet(ink, ground);
+    QRect area = style->subElementRect(QStyle::SE_ItemViewItemText, &opt, widget);
+    const int margin = style->pixelMetric(QStyle::PM_FocusFrameHMargin, nullptr, widget) + 1;
+    area.adjust(margin, 0, -margin, 0);
+
+    painter->save();
+    painter->setClipRect(area);
+    int x = area.left();
+    const auto draw = [&](const QString &piece, const QFont &font, const QColor &colour) {
+        painter->setFont(font);
+        painter->setPen(colour);
+        const QFontMetrics metrics(font);
+        const QString shown = metrics.elidedText(piece, Qt::ElideRight, area.right() - x);
+        painter->drawText(QRect(x, area.top(), area.right() - x, area.height()),
+                          Qt::AlignLeft | Qt::AlignVCenter, shown);
+        x += metrics.horizontalAdvance(shown);
+    };
+
+    if (protection) {
+        // Each flag on its own, so an unset one — a dash — can be dimmed.
+        const QFontMetrics metrics(opt.font);
+        painter->setFont(opt.font);
+        for (const QChar c : text) {
+            painter->setPen(c == u'-' ? dim : ink);
+            painter->drawText(QRect(x, area.top(), area.right() - x, area.height()),
+                              Qt::AlignLeft | Qt::AlignVCenter, QString(c));
+            x += metrics.horizontalAdvance(c);
+        }
+        painter->restore();
+        return;
+    }
+    if (modified) {
+        // Unsaved: a mark before the name, in the palette's accent.
+        const QColor accent = selected ? ink : opt.palette.color(group, QPalette::Link);
+        draw(QStringLiteral("\u25CF "), opt.font, accent);
+    }
+    const int length = split.isValid() ? split.toInt() : static_cast<int>(text.size());
+    draw(text.left(length), opt.font, ink);
+    QFont plain = opt.font;
+    plain.setBold(false);
+    draw(text.mid(length), plain, dim);
+    painter->restore();
 }
 
 QMimeData *ImageTree::mimeData(const QList<QTreeWidgetItem *> &items) const {

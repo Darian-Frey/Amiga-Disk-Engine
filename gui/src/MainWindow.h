@@ -48,6 +48,9 @@ constexpr int RolePartition = Qt::UserRole + 5;
 /// carry it; its absence is what tells a click that the row is a file rather
 /// than an offset.
 constexpr int RoleOffset = Qt::UserRole + 6;
+/// A file's size in bytes, as a number, whatever its cell says: the cell
+/// reads "2.9 KB", and sorting by it must not sort the words (F-039).
+constexpr int RoleSize = Qt::UserRole + 7;
 }  // namespace tree
 
 class MapView;
@@ -347,6 +350,8 @@ private:
     /// Make the map show the disk `item` is on — or the partition, for
     /// anything inside one — if it shows another.
     void mapDiskOf(QTreeWidgetItem *item);
+    /// The disk row's name, icon, details and unsaved mark (F-039).
+    void decorateDisk(QTreeWidgetItem *root, const Open &open) const;
     /// Draw the map of `open`'s disk, or of its partition `partition`.
     void buildMap(const Open &open, quint32 partition = ADE_WHOLE_IMAGE);
     /// Where a partition is on its disk, in bytes, and its block size: the
@@ -447,6 +452,8 @@ private:
     /// of a cell of it in bytes, the partition's own block size.
     quint32 m_mapPartition = ADE_WHOLE_IMAGE;
     quint32 m_mapBlockSize = 512;
+    /// The fixed-width face the tree's dates and protection are drawn in.
+    QFont m_fixed;
     /// The row currently marked as "this is what you are looking at".
     QTreeWidgetItem *m_marked = nullptr;
     QPlainTextEdit *m_text = nullptr;

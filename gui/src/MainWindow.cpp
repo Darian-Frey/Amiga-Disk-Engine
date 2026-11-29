@@ -40,6 +40,7 @@
 #include <QScreen>
 #include <QStyle>
 #include <QLabel>
+#include <QLocale>
 #include <QPushButton>
 #include <QIcon>
 #include <QMessageBox>
@@ -141,6 +142,52 @@ private:
 // The icon for a kind of file (an `AdeFileKind`, -1 for a folder): the
 // desktop theme's, so it matches the person's other file views, and the
 // style's plain file or folder where the theme has none.
+// A size as people read it: bytes up to a kilobyte, then KB, MB, GB — the
+// exact count goes in the tooltip (F-039).
+QString readableSize(quint64 bytes) {
+    if (bytes == 1) return QStringLiteral("1 byte");
+    if (bytes < 1024) return QStringLiteral("%1 bytes").arg(bytes);
+    // Units of 1,024, written KB / MB / GB as the Amiga and the rest of this
+    // window write them — Qt's own formatter says "kB".
+    const char *units[] = {"KB", "MB", "GB"};
+    double value = double(bytes) / 1024.0;
+    int unit = 0;
+    while (value >= 1024.0 && unit < 2) {
+        value /= 1024.0;
+        ++unit;
+    }
+    return QStringLiteral("%1 %2").arg(QLocale().toString(value, 'f', 1),
+                                       QString::fromLatin1(units[unit]));
+}
+
+// The exact count, grouped as the locale groups digits.
+QString exactSize(quint64 bytes) {
+    if (bytes == 1) return QStringLiteral("1 byte");
+    return QStringLiteral("%1 bytes").arg(QLocale().toString(bytes));
+}
+
+// The fixed-width face, at the tree's size: datestamps and protection flags
+// line up in it (F-039).
+QFont fixedLike(const QFont &base) {
+    QFont fixed = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+    if (base.pointSizeF() > 0) fixed.setPointSizeF(base.pointSizeF());
+    return fixed;
+}
+
+// An icon for a disk or a partition (F-039): the desktop theme's, with the
+// style's drives behind it. One ADE cannot read is drawn as the theme draws a
+// disabled icon, so it is told apart at a glance.
+QIcon driveIcon(bool hardDisk, bool readable = true) {
+    const QIcon fallback = QApplication::style()->standardIcon(
+        hardDisk ? QStyle::SP_DriveHDIcon : QStyle::SP_DriveFDIcon);
+    const QIcon icon = QIcon::fromTheme(
+        QString::fromLatin1(hardDisk ? "drive-harddisk" : "media-floppy"), fallback);
+    if (readable) return icon;
+    QIcon dimmed;
+    for (const int size : {16, 22, 32}) dimmed.addPixmap(icon.pixmap(size, QIcon::Disabled));
+    return dimmed;
+}
+
 QIcon kindIcon(int kind) {
     const char *name = nullptr;
     switch (kind) {
@@ -271,10 +318,14 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     m_tree->header()->setSectionResizeMode(ColDate, QHeaderView::Fixed);
     m_tree->header()->setSectionResizeMode(ColProtection, QHeaderView::Fixed);
     m_tree->setColumnWidth(ColSize, metrics.horizontalAdvance(QStringLiteral("999999999")) + padding);
+    // Datestamps and protection are drawn in the fixed-width face, so they
+    // line up down the column (F-039), and measured in it.
+    m_fixed = fixedLike(m_tree->font());
+    const QFontMetrics fixedMetrics(m_fixed);
     m_tree->setColumnWidth(
-        ColDate, metrics.horizontalAdvance(QStringLiteral("1990-09-20 17:10:20")) + padding);
+        ColDate, fixedMetrics.horizontalAdvance(QStringLiteral("1990-09-20 17:10:20")) + padding);
     m_tree->setColumnWidth(ColProtection,
-                           metrics.horizontalAdvance(QStringLiteral("hsparwed")) + padding);
+                           fixedMetrics.horizontalAdvance(QStringLiteral("hsparwed")) + padding);
     m_tree->setUniformRowHeights(true);
     // Banded, as the Atari engine's tree was: long listings are easier to
     // follow across four columns.
@@ -1033,7 +1084,7 @@ void MainWindow::addImageRoot(Open &open) {
     // container into "Modified" because the space was free reads as though the
     // disk were last modified in "ADF (DD, 80 cylinders)". So the row spans
     // instead, and says what an image has.
-    root->setText(ColName, QStringLiteral("%1   %2").arg(open.name, describe(open)));
+    decorateDisk(root, open);
     root->setFirstColumnSpanned(true);
     // A TOSEC filename is eighty characters, so even a spanned row runs out
     // and elides the container off the end. The tooltip cannot elide, and
@@ -1179,6 +1230,18 @@ QString MainWindow::describe(const Open &open) {
     return parts.join(QStringLiteral("   "));
 }
 
+void MainWindow::decorateDisk(QTreeWidgetItem *root, const Open &open) const {
+    root->setText(ColName, QStringLiteral("%1   %2").arg(open.name, describe(open)));
+    // The file's name bold, what it is quieter after it, and a mark while it
+    // has unsaved edits (F-039).
+    root->setData(ColName, treerow::RoleNameLength, static_cast<int>(open.name.size()));
+    root->setData(ColName, treerow::RoleModified, open.image.isModified());
+    const bool hardDisk = open.image.partitions() ||
+                          open.image.container().contains(QStringLiteral("hard"),
+                                                          Qt::CaseInsensitive);
+    root->setIcon(ColName, driveIcon(hardDisk, open.image.hasVolume() || hardDisk));
+}
+
 void MainWindow::addPartition(QTreeWidgetItem *root, const Open &open, quint32 index,
                               const AdePartition &partition) {
     auto *item = new QTreeWidgetItem(root);
@@ -1205,6 +1268,10 @@ void MainWindow::addPartition(QTreeWidgetItem *root, const Open &open, quint32 i
     parts << QStringLiteral("%1 blocks of %2 bytes").arg(own).arg(partition.block_size);
     if (partition.bootable) parts << QStringLiteral("bootable");
     item->setText(ColName, parts.join(QStringLiteral("   ")));
+    // Its drive name bold, the rest quieter (F-039); a partition ADE cannot
+    // read has its icon dimmed.
+    item->setData(ColName, treerow::RoleNameLength, static_cast<int>(name.size()));
+    item->setIcon(ColName, driveIcon(true, partition.mounts));
 
     QFont bold = m_tree->font();
     bold.setBold(true);
@@ -1279,7 +1346,11 @@ void MainWindow::populate(QTreeWidgetItem *parent, const Open &open, quint32 par
         item->setText(ColName, ade::latin1(entry.name));
         item->setText(ColSize, isDir     ? QString{}
                                : isVolume ? QStringLiteral("volume")
-                                          : QString::number(entry.size));
+                                          : readableSize(entry.size));
+        if (!isDir && !isVolume) {
+            item->setData(ColSize, RoleSize, static_cast<qulonglong>(entry.size));
+            item->setToolTip(ColSize, exactSize(entry.size));
+        }
         if (isVolume) {
             item->setToolTip(ColName,
                              QStringLiteral("This volume's own rootblock: a hash table leads back to "
@@ -1288,6 +1359,8 @@ void MainWindow::populate(QTreeWidgetItem *parent, const Open &open, quint32 par
         }
         item->setText(ColDate, formatDate(entry.days, entry.mins, entry.ticks));
         item->setText(ColProtection, formatProtection(entry.protection));
+        item->setFont(ColDate, m_fixed);
+        item->setFont(ColProtection, m_fixed);
         item->setTextAlignment(ColSize, Qt::AlignRight | Qt::AlignVCenter);
         item->setData(0, RoleBlock, entry.block);
         item->setData(0, RoleIsDir, isDir);
@@ -1318,6 +1391,14 @@ void MainWindow::populate(QTreeWidgetItem *parent, const Open &open, quint32 par
     // alphabetical order rather than the order they were opened in.
     if (parent) {
         parent->sortChildren(ColName, Qt::AscendingOrder);
+        // A folder, once read, says how much is in it (F-039). Not before:
+        // counting unread folders would read them, and the tree reads a
+        // folder only when it is opened (IMP-008).
+        if (parent->data(0, RoleIsDir).toBool() && !parent->isFirstColumnSpanned()) {
+            const int count = static_cast<int>(listing.count());
+            parent->setText(ColSize, count == 1 ? QStringLiteral("1 item")
+                                                : QStringLiteral("%1 items").arg(count));
+        }
     } else {
         m_tree->sortItems(ColName, Qt::AscendingOrder);
     }
@@ -3880,7 +3961,7 @@ void MainWindow::reloadImage(Open &open) {
     m_results->clear();
     qDeleteAll(root->takeChildren());
 
-    root->setText(ColName, QStringLiteral("%1   %2").arg(open.name, describe(open)));
+    decorateDisk(root, open);
     root->setToolTip(ColName, rootToolTip(open));
     // A hard disk's volumes are its partitions', rebuilt as they were first
     // built; anything else is its own volume.

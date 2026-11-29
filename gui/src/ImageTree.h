@@ -10,9 +10,39 @@
 #include <QTreeWidget>
 
 #include <QDropEvent>
+#include <QStyledItemDelegate>
 #include <QUrl>
 
 #include <functional>
+
+/// How a row asks to be drawn (F-039). The tree knows nothing about disks;
+/// the window says, through these, which part of a row is its name and
+/// which column holds protection flags.
+namespace treerow {
+/// On a disk or partition row: how many characters of its text are its name,
+/// drawn bold; the rest — container, volume, size — is drawn quieter.
+constexpr int RoleNameLength = Qt::UserRole + 20;
+/// On a disk row: it has edits no save has captured, marked before its name.
+constexpr int RoleModified = Qt::UserRole + 21;
+/// The column whose `hsparwed` flags are drawn with the unset ones dimmed.
+constexpr int ProtectionColumn = 3;
+}  // namespace treerow
+
+/// Draws a row's name bold and its details quieter, an unsaved disk's mark,
+/// and protection flags with the unset ones dimmed. Every other cell is the
+/// style's own.
+class TreeRowDelegate : public QStyledItemDelegate {
+    Q_OBJECT
+
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+    void paint(QPainter *painter, const QStyleOptionViewItem &option,
+               const QModelIndex &index) const override;
+
+    /// What is quieter than `ink` on `ground`: the two mixed, so it holds in
+    /// a light theme and a dark one alike.
+    static QColor quiet(const QColor &ink, const QColor &ground);
+};
 
 class ImageTree : public QTreeWidget {
     Q_OBJECT
@@ -25,6 +55,9 @@ public:
     // How to get a file's bytes. Set by the window, which owns the images —
     // the tree deliberately knows nothing about them.
     void setExtractor(Extractor extractor) { m_extractor = std::move(extractor); }
+
+    /// What an empty tree says: how to open a disk.
+    static QString emptyHint();
 
     // Public, unlike the base class's, so a test can ask what a drag would
     // carry without having to stage a real one through the window system.
@@ -56,6 +89,7 @@ signals:
     void rowsDropped(QTreeWidgetItem *target, const QList<QTreeWidgetItem *> &rows);
 
 protected:
+    void paintEvent(QPaintEvent *event) override;
     void dragEnterEvent(QDragEnterEvent *event) override;
     void dragMoveEvent(QDragMoveEvent *event) override;
     void dropEvent(QDropEvent *event) override;
