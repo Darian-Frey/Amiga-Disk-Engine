@@ -257,6 +257,8 @@ public:
 
     explicit operator bool() const { return m_raw != nullptr; }
     size_t count() const { return ade_listing_count(m_raw); }
+    /// Entry `index`'s comment, or empty (F-039).
+    QString comment(size_t index) const { return latin1(ade_listing_comment(m_raw, index)); }
 
     bool entry(size_t index, AdeEntry *out) const {
         return ade_listing_entry(m_raw, index, out) == ADE_OK;
@@ -588,6 +590,8 @@ public:
         QString partition(size_t i) const { return latin1(ade_carve_partition(m_raw, i)); }
         QString filename(size_t i) const { return latin1(ade_carve_filename(m_raw, i)); }
         quint32 block(size_t i) const { return ade_carve_block(m_raw, i); }
+        /// The directory its header names as its parent (F-039).
+        quint32 parent(size_t i) const { return ade_carve_parent(m_raw, i); }
         quint32 size(size_t i) const { return ade_carve_size(m_raw, i); }
         quint32 confirmed(size_t i) const { return ade_carve_confirmed(m_raw, i); }
         AdeEvidence evidence(size_t i) const {

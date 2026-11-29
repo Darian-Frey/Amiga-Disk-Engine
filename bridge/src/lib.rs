@@ -344,6 +344,9 @@ pub struct AdeListing {
     #[allow(dead_code, reason = "keeps the name buffers alive for `entries`")]
     names: Vec<Vec<u8>>,
     entries: Vec<AdeEntry>,
+    /// Each entry's comment, Latin-1, empty for none (F-039): beside the
+    /// entries rather than in them, so `AdeEntry`'s layout is unchanged.
+    comments: Vec<Vec<u8>>,
 }
 
 /// A file's contents, owned by the caller until freed.
@@ -967,6 +970,8 @@ pub unsafe extern "C" fn ade_dir_open(
             // Names are copied out so they outlive the volume, which borrows
             // the image bytes and is dropped at the end of this call.
             let names: Vec<Vec<u8>> = listing.entries.iter().map(|e| e.name.clone()).collect();
+            let comments: Vec<Vec<u8>> =
+                listing.entries.iter().map(|e| e.comment.clone()).collect();
             let entries = listing
                 .entries
                 .iter()
@@ -987,6 +992,7 @@ pub unsafe extern "C" fn ade_dir_open(
                 names,
                 paths: Vec::new(),
                 entries,
+                comments,
             })
         });
         found.map_or(std::ptr::null_mut(), |listing| {
@@ -1016,6 +1022,11 @@ pub unsafe extern "C" fn ade_walk_open(image: *const AdeImage, partition: u32) -
             let walk = volume.walk(volume.root()).ok()?;
 
             let names: Vec<Vec<u8>> = walk.entries.iter().map(|(_, e)| e.name.clone()).collect();
+            let comments: Vec<Vec<u8>> = walk
+                .entries
+                .iter()
+                .map(|(_, e)| e.comment.clone())
+                .collect();
             let paths: Vec<Vec<u8>> = walk
                 .entries
                 .iter()
@@ -1042,6 +1053,7 @@ pub unsafe extern "C" fn ade_walk_open(image: *const AdeImage, partition: u32) -
                 paths,
                 names,
                 entries,
+                comments,
             })
         });
         found.map_or(std::ptr::null_mut(), |listing| {
@@ -1535,6 +1547,21 @@ pub unsafe extern "C" fn ade_carve_partition(carve: *const AdeCarve, index: usiz
             .and_then(|c| c.found.get(index))
             .and_then(|c| c.partition.as_ref())
             .map_or_else(AdeBytes::empty, |p| AdeBytes::of(p.as_bytes()))
+    })
+}
+
+/// The directory orphaned file `index`'s header names as its parent: where it
+/// was, and where it would be put back. 0 past the end.
+///
+/// # Safety
+/// `carve` must be a live handle or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ade_carve_parent(carve: *const AdeCarve, index: usize) -> u32 {
+    guard(0, || {
+        // SAFETY: the caller's contract; null is checked.
+        unsafe { carve.as_ref() }
+            .and_then(|c| c.found.get(index))
+            .map_or(0, |c| c.parent)
     })
 }
 
@@ -2899,6 +2926,21 @@ pub unsafe extern "C" fn ade_listing_count(listing: *const AdeListing) -> usize 
     // SAFETY: checked non-null; the caller promises a live listing.
     let listing = unsafe { &*listing };
     listing.entries.len()
+}
+
+/// Entry `index`'s comment, Latin-1, borrowed from the listing; empty for
+/// none or past the end (F-039).
+///
+/// # Safety
+/// `listing` must be a live listing or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ade_listing_comment(listing: *const AdeListing, index: usize) -> AdeBytes {
+    guard(AdeBytes::empty(), || {
+        // SAFETY: the caller's contract; null is checked.
+        unsafe { listing.as_ref() }
+            .and_then(|l| l.comments.get(index))
+            .map_or_else(AdeBytes::empty, |c| AdeBytes::of(c))
+    })
 }
 
 /// Copy one entry out of a listing.

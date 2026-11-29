@@ -30,7 +30,16 @@ class QTimer;
 /// is a copy that can drift.
 namespace tree {
 /// Columns in the tree.
-enum Column { ColName = 0, ColSize, ColDate, ColProtection, ColKind, ColBlocks, ColumnCount };
+enum Column {
+    ColName = 0,
+    ColSize,
+    ColDate,
+    ColProtection,
+    ColKind,
+    ColBlocks,
+    ColComment,
+    ColumnCount
+};
 
 // Which block an item stands for, and whether it is a directory.
 constexpr int RoleBlock = Qt::UserRole + 1;
@@ -59,6 +68,11 @@ constexpr int RoleOrder = Qt::UserRole + 9;
 /// A `.info` file whose own Workbench icon is still to be drawn in place of
 /// the theme's (F-039): drawn when its row is on screen.
 constexpr int RoleIconPending = Qt::UserRole + 10;
+/// A deleted file or folder shown in its folder (F-039): greyed, never an
+/// edit's target, put back from its right-click menu.
+constexpr int RoleDeleted = Qt::UserRole + 11;
+/// A row whose name matches what is typed in the search box (F-039).
+constexpr int RoleMatch = Qt::UserRole + 12;
 }  // namespace tree
 
 class MapView;
@@ -117,6 +131,13 @@ public:
     /// row per partition and per run of unused space. Empty for a disk with
     /// no partition table.
     QVector<TableRow> partitionTable(const QTreeWidgetItem *item) const;
+    /// Show deleted files in their folders, or stop (F-039) — what View ▸
+    /// Show deleted files does.
+    void setShowDeleted(bool shown);
+    /// Put the deleted file or folder a row shows back where it was — what
+    /// its right-click menu does. False when it is not such a row, or could
+    /// not be put back.
+    bool putBackRow(QTreeWidgetItem *item);
     /// Show or hide one of the tree's columns, remembering the choice
     /// (F-039) — what the header's menu does.
     void setColumnShown(int column, bool shown);
@@ -317,6 +338,18 @@ private:
         /// Workbench icons drawn so far, by partition and block, until an
         /// edit changes the disk (F-039).
         QHash<QPair<quint32, quint32>, QIcon> icons;
+        /// What carving found, while deleted files are shown, until an edit
+        /// changes the disk (F-039).
+        struct Deleted {
+            quint32 partition = ADE_WHOLE_IMAGE;
+            quint32 block = 0;
+            quint32 parent = 0;
+            QString name;
+            quint32 size = 0;
+            bool folder = false;
+            AdeEvidence evidence = ADE_EVIDENCE_HEADER;
+        };
+        std::optional<QVector<Deleted>> deleted;
     };
 
     void addImageRoot(Open &open);
@@ -372,6 +405,11 @@ private:
     void fillBlocks();
     /// Draw the Workbench icons of the `.info` rows on screen (F-039).
     void drawVisibleIcons();
+    /// Add the deleted entries whose parent is folder `block` of `partition`
+    /// under `parent` (F-039).
+    void addDeletedRows(QTreeWidgetItem *parent, Open &open, quint32 partition, quint32 block);
+    /// Mark the rows read so far whose names match the search box (F-039).
+    void highlightMatches();
     /// The icon an `.info` file's own picture makes, sized for the tree.
     static QIcon thumbnail(const QImage &picture);
     /// Draw the map of `open`'s disk, or of its partition `partition`.
@@ -460,6 +498,10 @@ private:
     /// Gathers scrolling, opening and resizing into one pass over what is
     /// on screen, for the Workbench icons (F-039).
     QTimer *m_icons = nullptr;
+    /// View ▸ Show deleted files.
+    QAction *m_showDeleted = nullptr;
+    /// Waits for typing to pause before marking the search's matches.
+    QTimer *m_matches = nullptr;
     /// The last top line acted on, so a tick that changed nothing costs one
     /// comparison.
     int m_topLine = -1;

@@ -489,6 +489,9 @@ int main(int argc, char **argv) {
                   "a null icon has no pixels");
             ade_icon_image_shape(NULL, &iw, &ih);
             ade_icon_image_free(NULL);
+            /* A listing's comments and a carved file's folder (F-039). */
+            check(ade_listing_comment(NULL, 0).len == 0, "a null listing has no comment");
+            check(ade_carve_parent(NULL, 0) == 0, "a null carve has no parent");
             /* Its table edited (F-038): every call, as C sees them. */
             const uint8_t fast[] = "Fast";
             AdeBytes fast_name = { fast, sizeof fast - 1 };

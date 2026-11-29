@@ -296,6 +296,9 @@ size_t      ade_listing_count(const AdeListing *listing);
 /* Copies entry `index` into `*out`. ADE_NOT_FOUND past the end. The name in
  * the entry borrows from the listing. */
 AdeResult   ade_listing_entry(const AdeListing *listing, size_t index, AdeEntry *out);
+/* Entry `index`'s comment (its filenote), Latin-1, borrowed from the listing;
+ * empty for none or past the end (F-039). */
+AdeBytes    ade_listing_comment(const AdeListing *listing, size_t index);
 void        ade_listing_free(AdeListing *listing);
 
 /* What occupies a part of a disk (F-022). Codes, not strings, because a front
@@ -508,6 +511,9 @@ AdeBytes    ade_carve_name(const AdeCarve *carve, size_t index);
  * through its own numbering. */
 AdeBytes    ade_carve_partition(const AdeCarve *carve, size_t index);
 uint32_t    ade_carve_block(const AdeCarve *carve, size_t index);
+/* The directory its header names as its parent: where it was, and where it
+ * would be put back. 0 past the end (F-039). */
+uint32_t    ade_carve_parent(const AdeCarve *carve, size_t index);
 uint32_t    ade_carve_size(const AdeCarve *carve, size_t index);
 uint32_t    ade_carve_confirmed(const AdeCarve *carve, size_t index); /* bytes */
 AdeEvidence ade_carve_evidence(const AdeCarve *carve, size_t index);

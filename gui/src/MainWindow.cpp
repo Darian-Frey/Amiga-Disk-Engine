@@ -66,6 +66,7 @@
 
 static quint32 partitionOf(const QTreeWidgetItem *item);
 static bool isPartitionRow(const QTreeWidgetItem *item);
+static quint32 partitionNamed(const ade::Image &image, const QString &name);
 
 namespace {
 using namespace tree;
@@ -447,7 +448,8 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     m_tree->setColumnCount(ColumnCount);
     m_tree->setHeaderLabels({QStringLiteral("Name"), QStringLiteral("Size"),
                              QStringLiteral("Modified"), QStringLiteral("Protection"),
-                             QStringLiteral("Kind"), QStringLiteral("Blocks")});
+                             QStringLiteral("Kind"), QStringLiteral("Blocks"),
+                             QStringLiteral("Comment")});
     m_tree->header()->setStretchLastSection(false);
     m_tree->header()->setSectionResizeMode(ColName, QHeaderView::Stretch);
     // The other three hold fixed-width content — a size, a timestamp, and
@@ -484,6 +486,8 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     m_tree->setColumnWidth(ColKind, metrics.horizontalAdvance(QStringLiteral("preferences file")) +
                                         padding);
     m_tree->setColumnWidth(ColBlocks, metrics.horizontalAdvance(QStringLiteral("9999999")) + padding);
+    m_tree->header()->setSectionResizeMode(ColComment, QHeaderView::Interactive);
+    m_tree->setColumnWidth(ColComment, metrics.horizontalAdvance(QStringLiteral("a comment of some length")));
     // Any column sorts by a click on its header, folders first and disks in
     // the order they were opened (F-039). Not by sorting on insertion: that
     // re-sorts the whole tree as each row goes in (IMP-008).
@@ -505,7 +509,8 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
         const QSettings settings;
         const QVariant hidden = settings.value(QStringLiteral("tree/hiddenColumns"));
         const QList<QVariant> list =
-            hidden.isValid() ? hidden.toList() : QList<QVariant>{int(ColKind), int(ColBlocks)};
+            hidden.isValid() ? hidden.toList()
+                             : QList<QVariant>{int(ColKind), int(ColBlocks), int(ColComment)};
         for (const QVariant &c : list) {
             const int column = c.toInt();
             if (column > ColName && column < ColumnCount) m_tree->setColumnHidden(column, true);
@@ -820,6 +825,13 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     m_query->setPlaceholderText(QStringLiteral("Search all open images by name..."));
     m_query->setClearButtonEnabled(true);
     connect(m_query, &QLineEdit::returnPressed, this, &MainWindow::search);
+    // As it is typed, the rows already read that match are marked in the
+    // tree (F-039): after a pause, and without reading anything more.
+    m_matches = new QTimer(this);
+    m_matches->setSingleShot(true);
+    m_matches->setInterval(150);
+    connect(m_matches, &QTimer::timeout, this, &MainWindow::highlightMatches);
+    connect(m_query, &QLineEdit::textChanged, m_matches, qOverload<>(&QTimer::start));
 
     // Names or contents, beside the box rather than as a second box. They are
     // the same question asked of two different things, and two boxes would
@@ -1138,6 +1150,15 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     // Help. The manual will join About here; nothing stands in for it in the
     // meantime, because a menu item that is greyed out or opens an apology is
     // a promise the window has already broken.
+    // View: what the tree shows beyond what the disk lists (F-039).
+    auto *view = menuBar()->addMenu(QStringLiteral("&View"));
+    m_showDeleted = view->addAction(QStringLiteral("Show &deleted files"));
+    m_showDeleted->setCheckable(true);
+    m_showDeleted->setToolTip(QStringLiteral(
+        "Deleted files and folders ADE can find, greyed in the folders they were in, graded as "
+        "Recover lost files grades them.\nRight-click one to put it back."));
+    connect(m_showDeleted, &QAction::toggled, this, &MainWindow::setShowDeleted);
+
     auto *help = menuBar()->addMenu(QStringLiteral("&Help"));
     auto *about = help->addAction(QStringLiteral("&About Amiga Disk Engine"));
     about->setMenuRole(QAction::AboutRole);
@@ -1173,6 +1194,15 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
             qOverload<>(&QTimer::start));
     connect(m_tree, &QTreeWidget::itemCollapsed, m_icons, qOverload<>(&QTimer::start));
     m_tree->viewport()->installEventFilter(this);
+    // A deleted row's menu puts it back (F-039).
+    m_tree->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_tree, &QWidget::customContextMenuRequested, this, [this](const QPoint &at) {
+        QTreeWidgetItem *item = m_tree->itemAt(at);
+        if (!item || !item->data(0, RoleDeleted).toBool()) return;
+        QMenu menu(this);
+        QAction *back = menu.addAction(QStringLiteral("Put back on disk"));
+        if (menu.exec(m_tree->viewport()->mapToGlobal(at)) == back) putBackRow(item);
+    });
     connect(m_tree, &QTreeWidget::itemExpanded, this, [this](QTreeWidgetItem *item) {
         m_icons->start();
         if (item->data(0, RolePopulated).toBool()) return;
@@ -1494,6 +1524,118 @@ QIcon MainWindow::thumbnail(const QImage &picture) {
     return out;
 }
 
+void MainWindow::addDeletedRows(QTreeWidgetItem *parent, Open &open, quint32 partition,
+                                quint32 block) {
+    if (!open.deleted) {
+        // Carved once per disk, while shown: the whole disk is read to find
+        // what nothing points at, so not on every folder opened.
+        QVector<Open::Deleted> found;
+        const ade::Image::Carve carve = open.image.carve();
+        for (size_t i = 0; i < carve.count(); ++i) {
+            const QString in = carve.partition(i);
+            found.append({in.isEmpty() ? ADE_WHOLE_IMAGE : partitionNamed(open.image, in),
+                          carve.block(i), carve.parent(i), carve.name(i), carve.size(i),
+                          carve.isDirectory(i), carve.evidence(i)});
+        }
+        open.deleted = found;
+    }
+    for (const Open::Deleted &d : *open.deleted) {
+        if (d.partition != partition || d.parent != block) continue;
+        auto *item = new TreeItem(parent);
+        item->setText(ColName, d.name);
+        item->setText(ColSize, readableSize(d.size));
+        item->setData(ColSize, RoleSize, qulonglong(d.size));
+        item->setText(ColKind, QStringLiteral("deleted"));
+        item->setData(0, RoleDeleted, true);
+        item->setData(0, RoleBlock, d.block);
+        item->setData(0, RoleImage, static_cast<qulonglong>(open.index));
+        item->setData(0, RolePartition, partition);
+        item->setIcon(ColName, QIcon(kindIcon(d.folder ? -1 : ADE_FILE_DATA).pixmap(16, QIcon::Disabled)));
+        // Selectable for its menu, and nothing else: not dragged out — its
+        // bytes may not be its own — and never an edit's target.
+        item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+        QFont italic = item->font(ColName);
+        italic.setItalic(true);
+        for (int c = 0; c < ColumnCount; ++c) {
+            item->setFont(c, italic);
+            item->setForeground(c, m_tree->palette().brush(QPalette::Disabled, QPalette::Text));
+        }
+        const QString grade = d.evidence == ADE_EVIDENCE_SELF_EVIDENT ? QStringLiteral("every block confirms it")
+                              : d.evidence == ADE_EVIDENCE_PARTIAL
+                                  ? QStringLiteral("part of it is confirmed")
+                                  : QStringLiteral("only its header is left to go by");
+        item->setToolTip(ColName, QStringLiteral("%1 — deleted; %2.\nRight-click to put it back.")
+                                      .arg(d.name, grade));
+    }
+}
+
+void MainWindow::setShowDeleted(bool shown) {
+    if (m_showDeleted && m_showDeleted->isChecked() != shown) {
+        m_showDeleted->setChecked(shown);  // comes back here through toggled
+        return;
+    }
+    if (!shown) {
+        QList<QTreeWidgetItem *> gone;
+        for (QTreeWidgetItemIterator it(m_tree); *it; ++it) {
+            if ((*it)->data(0, RoleDeleted).toBool()) gone << *it;
+        }
+        qDeleteAll(gone);
+        return;
+    }
+    // Every folder read so far gains its deleted entries.
+    QList<QPair<QTreeWidgetItem *, quint32>> folders;
+    for (QTreeWidgetItemIterator it(m_tree); *it; ++it) {
+        QTreeWidgetItem *item = *it;
+        if (item->data(0, RoleDeleted).toBool() || !item->data(0, RoleIsDir).toBool()) continue;
+        if (!item->data(0, RolePopulated).toBool()) continue;
+        const Open *open = imageFor(item);
+        if (!open) continue;
+        if (item->data(0, RoleBlock).isValid()) {
+            folders.append({item, item->data(0, RoleBlock).toUInt()});
+        } else if (!item->parent() && !open->image.partitions() && open->image.hasVolume()) {
+            // A disk that is its own volume: its row carries no block — it
+            // shows the whole disk — and its folder is the volume's root.
+            folders.append({item, open->image.rootBlock()});
+        }
+    }
+    for (const auto &[folder, block] : folders) {
+        Open *open = imageFor(folder);
+        if (!open) continue;
+        addDeletedRows(folder, *open, partitionOf(folder), block);
+        folder->sortChildren(m_sortColumn, m_sortOrder);
+    }
+}
+
+bool MainWindow::putBackRow(QTreeWidgetItem *item) {
+    if (!item || !item->data(0, RoleDeleted).toBool()) return false;
+    const QString said = putBackEntries(item, {{partitionOf(item), item->data(0, RoleBlock).toUInt()}});
+    return said.startsWith(QStringLiteral("Put back")) && !said.contains(QStringLiteral("stayed"));
+}
+
+void MainWindow::highlightMatches() {
+    const QString query =
+        (m_mode && m_mode->currentIndex() == 1) ? QString() : m_query->text().trimmed();
+    const QColor tint = [this] {
+        QColor c = m_tree->palette().color(QPalette::Highlight);
+        c.setAlpha(70);
+        return c;
+    }();
+    for (QTreeWidgetItemIterator it(m_tree); *it; ++it) {
+        QTreeWidgetItem *item = *it;
+        const bool entry = item->data(0, RoleBlock).isValid() && !item->isFirstColumnSpanned() &&
+                           !item->data(0, RoleDeleted).toBool();
+        const bool match = entry && !query.isEmpty() &&
+                           item->text(ColName).contains(query, Qt::CaseInsensitive);
+        if (match == item->data(0, RoleMatch).toBool()) continue;
+        item->setData(0, RoleMatch, match);
+        for (int c = 0; c < ColumnCount; ++c) item->setBackground(c, match ? QBrush(tint) : QBrush());
+        // Opened to: what was read is searched, and nothing more is read.
+        if (match) {
+            for (QTreeWidgetItem *up = item->parent(); up; up = up->parent()) up->setExpanded(true);
+        }
+    }
+}
+
 void MainWindow::drawVisibleIcons() {
     const int bottom = m_tree->viewport()->height();
     for (QTreeWidgetItem *item = m_tree->itemAt(QPoint(1, 1)); item;
@@ -1667,6 +1809,9 @@ void MainWindow::populate(QTreeWidgetItem *parent, const Open &open, quint32 par
                                             "it, so the disk is listed as an entry of itself. It "
                                             "holds no file data."));
         }
+        // Its filenote, in its column and its tooltip (F-039).
+        const QString comment = listing.comment(i);
+        if (!comment.isEmpty()) item->setText(ColComment, comment);
         item->setText(ColDate, formatDate(entry.days, entry.mins, entry.ticks));
         item->setData(ColDate, RoleDate,
                       qulonglong(entry.days) * 1440 * 3000 + qulonglong(entry.mins) * 3000 +
@@ -1718,6 +1863,11 @@ void MainWindow::populate(QTreeWidgetItem *parent, const Open &open, quint32 par
             }
         }
         item->setTextAlignment(ColBlocks, Qt::AlignRight | Qt::AlignVCenter);
+        if (!comment.isEmpty()) {
+            const QString tip = item->toolTip(ColName);
+            item->setToolTip(ColName, (tip.isEmpty() ? item->text(ColName) : tip) +
+                                          QStringLiteral("\nComment: ") + comment);
+        }
 
         if (isDir) {
             // A placeholder child makes the expander appear; the real children
@@ -1730,6 +1880,9 @@ void MainWindow::populate(QTreeWidgetItem *parent, const Open &open, quint32 par
     // Sort what was just read, not the whole tree: `sortItems` reaches every
     // level, which would reorder the images themselves and leave them in
     // alphabetical order rather than the order they were opened in.
+    if (parent && m_showDeleted && m_showDeleted->isChecked()) {
+        addDeletedRows(parent, const_cast<Open &>(open), partition, block);
+    }
     if (parent) {
         parent->sortChildren(m_sortColumn, m_sortOrder);
         if (m_icons) m_icons->start();
@@ -2832,6 +2985,16 @@ void MainWindow::showEntry(QTreeWidgetItem *item) {
     // whole disk and scrolls to it — a list of offsets you cannot go to is
     // half a feature, and going there is where F-022's colouring pays off:
     // the byte lands in a region the eye can already name.
+    // A deleted row says what it is and how to bring it back; its bytes may
+    // not be its own, so they are neither previewed nor offered for
+    // extraction — Recover lost files grades and writes only what is
+    // confirmed (F-030, F-039).
+    if (item && item->data(0, RoleDeleted).toBool()) {
+        clearViews();
+        statusBar()->showMessage(QStringLiteral("%1 is deleted — right-click to put it back")
+                                     .arg(item->text(ColName)));
+        return;
+    }
     if (item && item->data(0, RoleOffset).isValid()) {
         showHit(item);
         return;
@@ -2944,7 +3107,7 @@ void MainWindow::buildMap(const Open &open, quint32 partition) {
 }
 
 void MainWindow::extractSelected() {
-    if (!m_selected) return;
+    if (!m_selected || m_selected->data(0, RoleDeleted).toBool()) return;
     const QByteArray data = contentsOf(m_selected);
     if (data.isEmpty()) {
         emit errorOccurred(QStringLiteral("This file could not be read."));
@@ -3200,8 +3363,10 @@ bool MainWindow::makeFolder(QTreeWidgetItem *target, const QString &name) {
 // Whether `item` is an entry ADE can delete or rename: a row inside a disk's
 // tree, not a disk's own row, a partition's, or a search hit.
 static bool isEditableEntry(const QTreeWidgetItem *item, const QTreeWidget *tree) {
+    // A deleted row is shown, not edited: it is put back first (F-039).
     return item && item->treeWidget() == tree && item->parent() &&
-           item->data(0, RoleBlock).isValid() && !isPartitionRow(item);
+           item->data(0, RoleBlock).isValid() && !isPartitionRow(item) &&
+           !item->data(0, RoleDeleted).toBool();
 }
 
 bool MainWindow::deleteItem(QTreeWidgetItem *item) {
@@ -4266,6 +4431,7 @@ bool MainWindow::redoEdit() {
 void MainWindow::reloadImage(Open &open) {
     // An edit may have put another file at a block an icon was drawn from.
     open.icons.clear();
+    open.deleted.reset();
     QTreeWidgetItem *root = nullptr;
     for (int i = 0; i < m_tree->topLevelItemCount(); ++i) {
         QTreeWidgetItem *item = m_tree->topLevelItem(i);

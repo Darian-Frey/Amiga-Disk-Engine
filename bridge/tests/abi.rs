@@ -3816,3 +3816,143 @@ fn an_info_file_gives_its_icon_for_a_tree() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    clippy::cast_possible_truncation,
+    reason = "a disk edited through the ABI, patched by hand, and read back; bytes taken a \
+              byte at a time"
+)]
+fn a_listing_carries_comments_and_a_carved_file_its_folder() {
+    // F-039: a filenote beside each entry, and where a deleted file was.
+    let dir = std::env::temp_dir().join(format!("ade-abi-notes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let made = CString::new(dir.join("made.adf").to_str().unwrap()).unwrap();
+    let noted = dir.join("noted.adf");
+    let c_noted = CString::new(noted.to_str().unwrap()).unwrap();
+    let kind = CString::new("ofs").unwrap();
+    let name = CString::new("Notes").unwrap();
+    let data = vec![7u8; 1200];
+    let (mut file, mut folder, mut inside) = (0u32, 0u32, 0u32);
+    // SAFETY: valid strings and buffers; handles freed once.
+    unsafe {
+        assert_eq!(
+            ade::ade_create(made.as_ptr(), kind.as_ptr(), name.as_ptr(), 0, 0),
+            AdeResult::Ok
+        );
+        let image = ade::ade_image_open(made.as_ptr(), std::ptr::null(), std::ptr::null_mut());
+        let root = ade::ade_image_root_block(image);
+        let blob = ade::AdeBytes {
+            data: data.as_ptr(),
+            len: data.len(),
+        };
+        assert_eq!(
+            ade::ade_edit_add_file(
+                image,
+                WHOLE,
+                root,
+                bytes_of(b"noted"),
+                blob,
+                &raw mut file,
+                std::ptr::null_mut()
+            ),
+            AdeResult::Ok
+        );
+        assert_eq!(
+            ade::ade_edit_mkdir(
+                image,
+                WHOLE,
+                root,
+                bytes_of(b"Box"),
+                &raw mut folder,
+                std::ptr::null_mut()
+            ),
+            AdeResult::Ok
+        );
+        assert_eq!(
+            ade::ade_edit_add_file(
+                image,
+                WHOLE,
+                folder,
+                bytes_of(b"gone"),
+                blob,
+                &raw mut inside,
+                std::ptr::null_mut()
+            ),
+            AdeResult::Ok
+        );
+        assert_eq!(
+            ade::ade_edit_delete(image, WHOLE, inside, false, std::ptr::null_mut()),
+            AdeResult::Ok
+        );
+        assert_eq!(
+            ade::ade_image_save_as(image, c_noted.as_ptr(), std::ptr::null_mut()),
+            AdeResult::Ok
+        );
+        ade::ade_image_free(image);
+    }
+    // A comment, by hand: ADE writes none. Its length byte at BSIZE-184 and
+    // the text after it; the header resealed.
+    let mut bytes = std::fs::read(&noted).unwrap();
+    {
+        let at = file as usize * 512;
+        let block = &mut bytes[at..at + 512];
+        let text = b"Read me first";
+        block[512 - 184] = text.len() as u8;
+        block[512 - 183..512 - 183 + text.len()].copy_from_slice(text);
+        block[20..24].fill(0);
+        // Byte by byte, as C-001 asks of everything outside ade-endian.
+        let sum = block.chunks(4).fold(0u32, |s, w| {
+            s.wrapping_add(
+                (u32::from(w[0]) << 24)
+                    | (u32::from(w[1]) << 16)
+                    | (u32::from(w[2]) << 8)
+                    | u32::from(w[3]),
+            )
+        });
+        let seal = 0u32.wrapping_sub(sum);
+        for (k, byte) in block[20..24].iter_mut().enumerate() {
+            *byte = (seal >> (24 - 8 * k)) as u8;
+        }
+    }
+    std::fs::write(&noted, &bytes).unwrap();
+    // SAFETY: valid path; handles freed once.
+    unsafe {
+        let image = ade::ade_image_open(c_noted.as_ptr(), std::ptr::null(), std::ptr::null_mut());
+        let listing = ade::ade_dir_open(image, WHOLE, ade::ade_image_root_block(image));
+        let mut comments = Vec::new();
+        for i in 0..ade::ade_listing_count(listing) {
+            let mut e: AdeEntry = std::mem::zeroed();
+            assert_eq!(
+                ade::ade_listing_entry(listing, i, &raw mut e),
+                AdeResult::Ok
+            );
+            let c = ade::ade_listing_comment(listing, i);
+            let text = if c.len == 0 {
+                Vec::new()
+            } else {
+                std::slice::from_raw_parts(c.data, c.len).to_vec()
+            };
+            comments.push((e.block, text));
+        }
+        assert!(
+            comments.contains(&(file, b"Read me first".to_vec())),
+            "{comments:?}"
+        );
+        assert!(comments.contains(&(folder, Vec::new())));
+        assert_eq!(ade::ade_listing_comment(listing, 99).len, 0);
+        ade::ade_listing_free(listing);
+
+        let carve = ade::ade_carve_open(image);
+        let at = (0..ade::ade_carve_count(carve))
+            .find(|&i| ade::ade_carve_block(carve, i) == inside)
+            .unwrap();
+        assert_eq!(ade::ade_carve_parent(carve, at), folder);
+        assert_eq!(ade::ade_carve_parent(carve, 999), 0);
+        ade::ade_carve_free(carve);
+        ade::ade_image_free(image);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

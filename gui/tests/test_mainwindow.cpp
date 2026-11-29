@@ -191,6 +191,7 @@ private slots:
     void theMapShowsDamageAndCountsBesideIt();
     void aPartitionedDisksMapShowsItsPartitions();
     void timingOpenAndExpand();
+    void timingShowDeleted();
     void aPartitionIsShownAndMappedOnItsOwn();
     void aPartitionsLostFilesAreItsOwnAndGoBack();
     void thePartitionTableShowsTheDiskWholeAndEditsIt();
@@ -200,6 +201,9 @@ private slots:
     void theTreeSortsChoosesColumnsAndMarksLinks();
     void theTreeBadgesHealthAndBarsSpace();
     void infoFilesShowTheirOwnIconsAsTheyComeIntoView();
+    void commentsShowInTheirColumnAndTooltip();
+    void deletedFilesShowInTheirFoldersAndGoBack();
+    void theSearchMarksMatchesInTheTreeAsItIsTyped();
     void eachRowSaysWhatItIs();
     void newDiskIsOfferedAndItsTypesComeFromTheEngine();
     void newDiskMakesAPartitionedHardDisk();
@@ -4602,4 +4606,194 @@ void TestMainWindow::infoFilesShowTheirOwnIconsAsTheyComeIntoView() {
     QApplication::processEvents();
     QVERIFY(!bottom->data(0, tree::RoleIconPending).toBool());
     QCOMPARE(bottom->icon(0).pixmap(16).toImage(), drawn);
+}
+
+void TestMainWindow::commentsShowInTheirColumnAndTooltip() {
+    // F-039 stage 4: a filenote, in an optional column and in the tooltip.
+    QSettings().clear();
+    QTemporaryDir dir;
+    const QString disk = blankDisk(dir, QStringLiteral("noted.adf"));
+    writeFile(dir.filePath(QStringLiteral("noted")), QByteArray(900, 'n'));
+    const QString saved = dir.filePath(QStringLiteral("saved.adf"));
+    quint32 header = 0;
+    {
+        MainWindow window;
+        window.openImage(disk);
+        auto *tree = browser(window);
+        QCOMPARE(window.addFiles(tree->topLevelItem(0), {dir.filePath(QStringLiteral("noted"))}), 1);
+        header = childNamed(tree->topLevelItem(0), QStringLiteral("noted"))->data(0, tree::RoleBlock).toUInt();
+        QVERIFY(window.saveImageAs(tree->topLevelItem(0), saved));
+    }
+    {
+        // A comment, by hand — ADE writes none: its length at BSIZE-184, the
+        // text after, the header resealed.
+        QFile file(saved);
+        QVERIFY(file.open(QIODevice::ReadWrite));
+        file.seek(qint64(header) * 512);
+        QByteArray block = file.read(512);
+        const QByteArray text("Read me first");
+        block[512 - 184] = char(text.size());
+        block.replace(512 - 183, text.size(), text);
+        for (int i = 20; i < 24; ++i) block[i] = 0;
+        quint32 sum = 0;
+        for (int i = 0; i < 512; i += 4) {
+            sum += (quint32(quint8(block[i])) << 24) | (quint32(quint8(block[i + 1])) << 16) |
+                   (quint32(quint8(block[i + 2])) << 8) | quint32(quint8(block[i + 3]));
+        }
+        const quint32 seal = 0u - sum;
+        for (int k = 0; k < 4; ++k) block[20 + k] = char(seal >> (24 - 8 * k));
+        file.seek(qint64(header) * 512);
+        file.write(block);
+    }
+    MainWindow window;
+    window.openImage(saved);
+    auto *tree = browser(window);
+    QTreeWidgetItem *noted = childNamed(tree->topLevelItem(0), QStringLiteral("noted"));
+    QVERIFY(noted);
+    QVERIFY(tree->isColumnHidden(tree::ColComment));
+    QCOMPARE(noted->text(tree::ColComment), QStringLiteral("Read me first"));
+    QVERIFY2(noted->toolTip(tree::ColName).contains(QStringLiteral("Comment: Read me first")),
+             qPrintable(noted->toolTip(tree::ColName)));
+    window.setColumnShown(tree::ColComment, true);
+    QVERIFY(!tree->isColumnHidden(tree::ColComment));
+    QSettings().clear();
+}
+
+void TestMainWindow::deletedFilesShowInTheirFoldersAndGoBack() {
+    // F-039 stage 4: deleted entries in the folders they were in, greyed,
+    // never an edit's target, put back from their menu.
+    QTemporaryDir dir;
+    const QString disk = blankDisk(dir, QStringLiteral("gone.adf"));
+    writeFile(dir.filePath(QStringLiteral("top")), QByteArray(700, 't'));
+    QVERIFY(QDir().mkpath(dir.filePath(QStringLiteral("Box"))));
+    writeFile(dir.filePath(QStringLiteral("Box/inside")), QByteArray(1600, 'i'));
+    MainWindow window;
+    window.setDeleteConfirmation([](const QString &) { return true; });
+    window.openImage(disk);
+    auto *tree = browser(window);
+    QCOMPARE(window.addFiles(tree->topLevelItem(0),
+                             {dir.filePath(QStringLiteral("top")), dir.filePath(QStringLiteral("Box"))}),
+             3);
+    QTreeWidgetItem *box = childNamed(tree->topLevelItem(0), QStringLiteral("Box"));
+    tree->expandItem(box);
+    QVERIFY(window.deleteItem(childNamed(box, QStringLiteral("inside"))));
+    QVERIFY(window.deleteItem(childNamed(tree->topLevelItem(0), QStringLiteral("top"))));
+    QVERIFY(!childNamed(tree->topLevelItem(0), QStringLiteral("top")));
+
+    window.setShowDeleted(true);
+    QTreeWidgetItem *root = tree->topLevelItem(0);
+    QTreeWidgetItem *top = childNamed(root, QStringLiteral("top"));
+    QVERIFY2(top && top->data(0, tree::RoleDeleted).toBool(), "top, deleted, in the root");
+    QVERIFY(!childNamed(root, QStringLiteral("inside")));
+    box = childNamed(root, QStringLiteral("Box"));
+    tree->expandItem(box);
+    QTreeWidgetItem *inside = childNamed(box, QStringLiteral("inside"));
+    QVERIFY2(inside && inside->data(0, tree::RoleDeleted).toBool(), "inside, in Box");
+    QVERIFY(!(top->flags() & Qt::ItemIsDragEnabled));
+    QVERIFY2(!window.deleteItem(top) && !window.renameItem(top, QStringLiteral("x")),
+             "a deleted row is never an edit's target");
+
+    const QString shots = qEnvironmentVariable("ADE_GUI_SHOTS");
+    if (!shots.isEmpty()) {
+        window.resize(1000, 500);
+        window.show();
+        const QString wb = qEnvironmentVariable("ADE_GUI_SHOT_DISK");
+        if (!wb.isEmpty()) {
+            window.openImage(wb);
+            window.setShowDeleted(false);
+            window.setShowDeleted(true);
+        }
+        auto *query = window.findChild<QLineEdit *>();
+        query->setText(QStringLiteral("inside"));
+        QTest::qWait(300);
+        QApplication::processEvents();
+        tree->grab().save(shots + QStringLiteral("/stage4-light.png"));
+        QPalette dark;
+        dark.setColor(QPalette::Base, QColor(30, 30, 30));
+        dark.setColor(QPalette::AlternateBase, QColor(40, 40, 42));
+        dark.setColor(QPalette::Text, QColor(220, 220, 220));
+        dark.setColor(QPalette::Highlight, QColor(38, 79, 120));
+        dark.setColor(QPalette::HighlightedText, Qt::white);
+        dark.setColor(QPalette::Window, QColor(37, 37, 38));
+        dark.setColor(QPalette::WindowText, QColor(220, 220, 220));
+        tree->setPalette(dark);
+        query->setText(QStringLiteral("insid"));
+        QTest::qWait(300);
+        query->setText(QStringLiteral("inside"));
+        QTest::qWait(300);
+        tree->grab().save(shots + QStringLiteral("/stage4-dark.png"));
+        query->clear();
+        QTest::qWait(300);
+        top = childNamed(tree->topLevelItem(0), QStringLiteral("top"));
+    }
+
+    // Put back from its row: live again, where it was.
+    QVERIFY(window.putBackRow(top));
+    top = childNamed(tree->topLevelItem(0), QStringLiteral("top"));
+    QVERIFY(top && !top->data(0, tree::RoleDeleted).toBool());
+
+    window.setShowDeleted(false);
+    for (QTreeWidgetItemIterator it(tree); *it; ++it) {
+        QVERIFY2(!(*it)->data(0, tree::RoleDeleted).toBool(), qPrintable((*it)->text(0)));
+    }
+}
+
+void TestMainWindow::theSearchMarksMatchesInTheTreeAsItIsTyped() {
+    // F-039 stage 4: rows already read whose names match what is typed are
+    // marked, their folders opened to them; cleared with the box.
+    QTemporaryDir dir;
+    const QString disk = blankDisk(dir, QStringLiteral("find.adf"));
+    QVERIFY(QDir().mkpath(dir.filePath(QStringLiteral("Box"))));
+    writeFile(dir.filePath(QStringLiteral("Box/needle")), QByteArray("n"));
+    writeFile(dir.filePath(QStringLiteral("hay")), QByteArray("h"));
+    MainWindow window;
+    window.openImage(disk);
+    auto *tree = browser(window);
+    QCOMPARE(window.addFiles(tree->topLevelItem(0),
+                             {dir.filePath(QStringLiteral("Box")), dir.filePath(QStringLiteral("hay"))}),
+             3);
+    QTreeWidgetItem *box = childNamed(tree->topLevelItem(0), QStringLiteral("Box"));
+    tree->expandItem(box);
+    tree->collapseItem(box);
+    auto *query = window.findChild<QLineEdit *>();
+    QVERIFY(query);
+    query->setText(QStringLiteral("NEED"));
+    QTest::qWait(300);
+    QTreeWidgetItem *needle = childNamed(box, QStringLiteral("needle"));
+    QVERIFY(needle->data(0, tree::RoleMatch).toBool());
+    QVERIFY(needle->background(0).style() != Qt::NoBrush);
+    QVERIFY2(box->isExpanded(), "opened to its match");
+    QVERIFY(!childNamed(tree->topLevelItem(0), QStringLiteral("hay"))->data(0, tree::RoleMatch).toBool());
+    if (const QString shots = qEnvironmentVariable("ADE_GUI_SHOTS"); !shots.isEmpty()) {
+        window.resize(900, 300);
+        window.show();
+        QApplication::processEvents();
+        tree->grab().save(shots + QStringLiteral("/stage4-search.png"));
+    }
+    query->clear();
+    QTest::qWait(300);
+    QVERIFY(!needle->data(0, tree::RoleMatch).toBool());
+    QCOMPARE(needle->background(0).style(), Qt::NoBrush);
+}
+
+void TestMainWindow::timingShowDeleted() {
+    // What turning View ▸ Show deleted files on costs: every open disk carved
+    // once, and the folders read so far given their deleted entries (F-039).
+    const QString list = qEnvironmentVariable("ADE_GUI_TIMING");
+    if (list.isEmpty()) QSKIP("ADE_GUI_TIMING names images to time");
+    MainWindow window;
+    window.resize(1200, 800);
+    window.show();
+    const QStringList paths = list.split(QLatin1Char(','));
+    for (const QString &path : paths) window.openImage(path);
+    QApplication::processEvents();
+    QElapsedTimer clock;
+    clock.start();
+    window.setShowDeleted(true);
+    int deleted = 0;
+    for (QTreeWidgetItemIterator it(browser(window)); *it; ++it) {
+        if ((*it)->data(0, tree::RoleDeleted).toBool()) ++deleted;
+    }
+    qWarning("TIMING show deleted over %d images: %d deleted rows in %lld ms", int(paths.size()),
+             deleted, clock.elapsed());
 }

@@ -205,3 +205,38 @@ fn a_link_says_where_it_leads_and_an_entry_how_many_blocks_it_uses() {
     assert_eq!(tree::entry_blocks(&image, None, box_), Some(1));
     assert_eq!(tree::entry_blocks(&image, None, hard), Some(1));
 }
+
+#[test]
+fn a_deleted_entry_records_the_folder_it_was_in() {
+    // F-039: deleted files are shown in their folders, so carving keeps the
+    // parent each header names — on a floppy, and in a partition, numbered
+    // there.
+    let mut s =
+        Session::from_bytes(format::blank(Geometry::DD_FLOPPY, dostype(0), "D", WHEN).unwrap())
+            .unwrap();
+    s.set_clock(Some(WHEN));
+    let root = s.root();
+    let box_ = s.make_dir(root, b"Box").unwrap();
+    let inside = s.add_file(box_, b"inside", &vec![4u8; 2000]).unwrap();
+    let top = s.add_file(root, b"top", &vec![5u8; 600]).unwrap();
+    s.delete(inside).unwrap();
+    s.delete(top).unwrap();
+    let found = ade_core::carve::carve(&Image::from_bytes(s.bytes().to_vec()).unwrap());
+    let parent_of = |block: u32| found.iter().find(|c| c.block == block).map(|c| c.parent);
+    assert_eq!(parent_of(inside), Some(box_));
+    assert_eq!(parent_of(top), Some(root));
+
+    let bytes = device(24, &[("DH0", 6, "ffs"), ("DH1", 6, "ofs")], 512);
+    let mut s = Session::from_bytes(bytes).unwrap();
+    s.set_clock(Some(WHEN));
+    s.select_partition("DH1").unwrap();
+    let folder = s.make_dir(s.root(), b"Work").unwrap();
+    let gone = s.add_file(folder, b"gone", &vec![6u8; 1500]).unwrap();
+    s.delete(gone).unwrap();
+    let found = ade_core::carve::carve(&Image::from_bytes(s.bytes().to_vec()).unwrap());
+    let c = found
+        .iter()
+        .find(|c| c.block == gone && c.partition.as_deref() == Some("DH1"))
+        .unwrap();
+    assert_eq!(c.parent, folder, "numbered in its partition");
+}

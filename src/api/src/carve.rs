@@ -80,6 +80,9 @@ pub struct Carved {
     pub evidence: Evidence,
     /// The data blocks that agreed, in order.
     pub blocks: Vec<u32>,
+    /// The directory its header names as its parent — where it was, and
+    /// where it would go back (F-039 shows it there).
+    pub parent: u32,
     /// The partition it was found in (`DH0`), on a partitioned hard disk —
     /// whose block numbers [`Self::block`] and [`Self::blocks`] count from.
     /// `None` on a floppy or an unpartitioned hardfile.
@@ -290,6 +293,7 @@ fn examine(
         kind: entry.kind,
         evidence,
         blocks: good,
+        parent: entry.parent,
         partition,
     }
 }
