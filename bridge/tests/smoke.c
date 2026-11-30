@@ -203,7 +203,8 @@ int main(int argc, char **argv) {
                               ADE_FILE_TEXT &&
                           strcmp(words, "text") == 0,
                       "identified as text, in words");
-                check(ADE_FILE_IFF == 19, "IFF follows data, so older codes stand");
+                check(ADE_FILE_IFF == 19 && ADE_FILE_AMOS == 20,
+                      "IFF and AMOS follow data, so older codes stand");
             }
             /* The views beside the listing (D-021) refuse what is not code. */
             AdeDisasm *view = ade_disasm_view(image, ADE_WHOLE_IMAGE, file_block, ADE_ASM_FUNCTIONS);

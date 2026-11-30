@@ -6,6 +6,7 @@
 //! Content signatures (F-020) live here: recognising what bytes *are*, as
 //! distinct from what a directory entry calls them.
 
+pub mod amos;
 pub mod anim;
 pub mod annotations;
 pub mod catalog;

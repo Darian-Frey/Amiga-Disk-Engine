@@ -362,6 +362,7 @@ QIcon kindIcon(int kind) {
         case ADE_FILE_PACKED:       name = "package-x-generic"; break;
         case ADE_FILE_ARCHIVE:      name = "package-x-generic"; break;
         case ADE_FILE_DISK_IMAGE:   name = "media-floppy"; break;
+        case ADE_FILE_AMOS:         name = "applications-games"; break;
         default:                    name = "text-x-generic-template"; break;
     }
     const QIcon fallback = QApplication::style()->standardIcon(

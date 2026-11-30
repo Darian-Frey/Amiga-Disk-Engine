@@ -12,8 +12,9 @@
 //! file. Stage 1: 835 of the 164,363 files left data — 600 IFF files of 22
 //! types ADE does not read, 177 OctaMED modules and 58 AIFF sounds — and
 //! 1,727 Workbench 1.x drawer records are said in words, kind data (first
-//! counted as icons: BUG-042). Stage 2: 9,236 more, packed, by 61 tags. In
-//! neither did a file named before change kind. Local only; skips without the
+//! counted as icons: BUG-042). Stage 2: 9,236 more, packed, by 61 tags.
+//! Stage 3: 3,928 AMOS banks, bank sets and programs whose lengths add up.
+//! In none did a file named before change kind. Local only; skips without the
 //! corpus.
 
 #![allow(
@@ -29,7 +30,7 @@ use std::path::PathBuf;
 use ade_core::decode::{FileKind, kind};
 
 /// Each kind's count over the corpus, as measured.
-const EXPECTED: [(FileKind, usize); 20] = [
+const EXPECTED: [(FileKind, usize); 21] = [
     (FileKind::Empty, 248),
     (FileKind::Program, 27_629),
     (FileKind::Library, 5_566),
@@ -48,8 +49,9 @@ const EXPECTED: [(FileKind, usize); 20] = [
     (FileKind::Packed, 18_254),
     (FileKind::Archive, 41),
     (FileKind::DiskImage, 2),
-    (FileKind::Data, 65_927),
+    (FileKind::Data, 61_999),
     (FileKind::Iff, 600),
+    (FileKind::Amos, 3_928),
 ];
 
 #[test]

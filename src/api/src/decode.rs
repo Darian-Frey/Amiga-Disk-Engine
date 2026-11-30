@@ -225,6 +225,16 @@ pub fn file(name: &[u8], bytes: &[u8]) -> Result<Decoded, NotDecoded> {
             prefs::SIZE
         )));
     }
+    // AMOS's banks and programs, in fields (F-040 Stage 3).
+    if ade_object::amos::is_amos(bytes) {
+        return ade_object::amos::parse(bytes)
+            .map(|a| Decoded {
+                title: a.title(),
+                fields: a.fields(),
+                picture: None,
+            })
+            .map_err(|e| NotDecoded(format!("it begins as an AMOS file, but {e}")));
+    }
     // Named, though not decoded: say what it is (F-040).
     let what = identify(name, bytes);
     if what.kind == FileKind::Data && what.words != FileKind::Data.name()
@@ -1102,7 +1112,36 @@ mod tests {
             FileKind::ALL.iter().position(|k| *k == FileKind::Iff),
             Some(19)
         );
+        assert_eq!(
+            FileKind::ALL.iter().position(|k| *k == FileKind::Amos),
+            Some(20)
+        );
         assert_eq!(FileKind::Iff.name(), "an IFF file");
+    }
+
+    #[test]
+    fn amos_files_are_named_and_decoded_when_their_lengths_add_up() {
+        let mut bank = b"AmBk\0\x03\0\x01".to_vec();
+        bank.extend((0x8000_0000u32 | 0x0000_000C).to_be_bytes());
+        bank.extend(b"Music   \x00\x8F\x13\x00");
+        assert_eq!(
+            identify(b"mus.abk", &bank),
+            Identified {
+                kind: FileKind::Amos,
+                words: "an AMOS bank (Music)".to_owned()
+            }
+        );
+        let d = file(b"mus.abk", &bank).unwrap();
+        assert_eq!(d.title, "An AMOS bank (Music)");
+        assert!(
+            d.fields
+                .iter()
+                .any(|f| f.label == "Size" && f.value == "4 bytes")
+        );
+        // A byte over what it says: data, and the Decoded view says why.
+        bank.push(0);
+        assert_eq!(identify(b"mus.abk", &bank).kind, FileKind::Data);
+        assert!(file(b"mus.abk", &bank).unwrap_err().0.contains("add up"));
     }
 
     #[test]
@@ -1179,11 +1218,13 @@ pub enum FileKind {
     Data,
     /// An IFF file of a type ADE does not read (F-040).
     Iff,
+    /// An AMOS bank, bank set or program (F-040).
+    Amos,
 }
 
 impl FileKind {
     /// Every kind, in the order of their codes.
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::Empty,
         Self::Program,
         Self::Library,
@@ -1205,6 +1246,7 @@ impl FileKind {
         Self::Data,
         // F-040: after data, so every older code reads the same number.
         Self::Iff,
+        Self::Amos,
     ];
 
     /// The kind in a few words.
@@ -1231,6 +1273,7 @@ impl FileKind {
             Self::DiskImage => "a disk image",
             Self::Data => "data",
             Self::Iff => "an IFF file",
+            Self::Amos => "an AMOS file",
         }
     }
 }
@@ -1287,13 +1330,23 @@ pub fn identify(name: &[u8], bytes: &[u8]) -> Identified {
     Identified { kind, words }
 }
 
-/// What a file the cascade calls data may still be named (F-040): packed by
-/// a packer the corpus shows (Stage 2); music and pictures the signature list
+/// What a file the cascade calls data may still be named (F-040): an AMOS
+/// bank or program whose lengths add up (Stage 3); packed by a packer the
+/// corpus shows (Stage 2); music and pictures the signature list
 /// knows, Workbench 1.x's drawer records (in words), and an IFF file of any
 /// type (Stage 1). Asked only of what would otherwise be data, so it
 /// can never rename what was named before.
 fn named_beyond_data(name: &[u8], bytes: &[u8]) -> Option<Identified> {
     use ade_object::signature::{Category, PACKER_TAGS, SIGNATURES};
+    // Stage 3: AMOS's banks and programs, when their lengths add up.
+    if ade_object::amos::is_amos(bytes)
+        && let Ok(a) = ade_object::amos::parse(bytes)
+    {
+        return Some(Identified {
+            kind: FileKind::Amos,
+            words: a.words(),
+        });
+    }
     // Stage 2: the packers the corpus shows, named where a source names
     // them, else by their tag.
     if let Some(tag) = PACKER_TAGS.iter().find(|t| bytes.starts_with(&t.magic)) {

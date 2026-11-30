@@ -1866,7 +1866,11 @@ fn a_listing_line_says_where_it_goes_and_a_name_finds_its_place() {
             std::ffi::CStr::from_ptr(ade::ade_file_kind_name(19)),
             c"an IFF file"
         );
-        assert!(std::ffi::CStr::from_ptr(ade::ade_file_kind_name(20)).is_empty());
+        assert_eq!(
+            std::ffi::CStr::from_ptr(ade::ade_file_kind_name(20)),
+            c"an AMOS file"
+        );
+        assert!(std::ffi::CStr::from_ptr(ade::ade_file_kind_name(21)).is_empty());
 
         ade::ade_image_free(image);
     }

@@ -3571,6 +3571,24 @@ void TestMainWindow::filesOnceDataAreNamedInTheTreeAndTheDecodedView() {
     showDecoded(window, mod);
     QVERIFY2(view->toPlainText().contains(QStringLiteral("music (OctaMED module), which ADE names")),
              qPrintable(view->toPlainText()));
+
+    // An AMOS sprite bank (Stage 3): one 16 × 2 sprite of one plane, and
+    // its palette, colour 1 white.
+    QByteArray bank("AmSp\0\x01", 6);
+    for (quint16 v : {1, 2, 1, 0, 0}) bank += char(v >> 8), bank += char(v & 0xFF);
+    bank += QByteArray(4, char(0xAA));
+    for (int c = 0; c < 32; ++c) bank += c == 1 ? QByteArray("\x0F\xFF", 2) : QByteArray(2, '\0');
+    const QString bankPath = dir.filePath(QStringLiteral("hero.abk"));
+    writeFile(bankPath, bank);
+    QCOMPARE(window.addFiles(root, {bankPath}), 1);
+    QTreeWidgetItem *amos = childNamed(browser(window)->topLevelItem(0), QStringLiteral("hero.abk"));
+    QVERIFY(amos);
+    QCOMPARE(amos->text(tree::ColKind), QStringLiteral("an AMOS sprite bank (1 sprite)"));
+    showDecoded(window, amos);
+    const QString text = view->toPlainText();
+    QVERIFY2(text.contains(QStringLiteral("An AMOS sprite bank (1 sprite)")), qPrintable(text));
+    QVERIFY2(text.contains(QStringLiteral("16 × 2, 1 plane,")), qPrintable(text));
+    QVERIFY2(text.contains(QStringLiteral("$fff")), qPrintable(text));
 }
 
 void TestMainWindow::aSongIsConvertedToWhatTheDeviceTakes() {

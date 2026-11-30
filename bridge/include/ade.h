@@ -432,7 +432,8 @@ typedef enum {
     ADE_FILE_ARCHIVE     = 16,
     ADE_FILE_DISK_IMAGE  = 17,
     ADE_FILE_DATA        = 18,
-    ADE_FILE_IFF         = 19  /* an IFF file of a type ADE does not read (F-040) */
+    ADE_FILE_IFF         = 19, /* an IFF file of a type ADE does not read (F-040) */
+    ADE_FILE_AMOS        = 20  /* an AMOS bank, bank set or program (F-040) */
 } AdeFileKind;
 
 uint32_t    ade_file_kind(const AdeImage *image, uint32_t partition, uint32_t block);
