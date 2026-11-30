@@ -1877,15 +1877,15 @@ void MainWindow::populate(QTreeWidgetItem *parent, const Open &open, quint32 par
             item->setIcon(ColName, kindIcon(-1));
             item->setText(ColKind, QStringLiteral("folder"));
         } else if (!isVolume) {
-            const quint32 kind = open.image.fileKind(partition, entry.block);
+            // The kind for the icon; the words for people, which may say
+            // which packer or which IFF type (F-040).
+            const auto [kind, words] = open.image.identify(partition, entry.block);
             item->setIcon(ColName, kindIcon(static_cast<int>(kind)));
             if (kind == ADE_FILE_ICON && entry.kind == ADE_ENTRY_FILE) {
                 item->setData(0, RoleIconPending, true);
             }
-            item->setText(ColKind, QString::fromUtf8(ade_file_kind_name(kind)));
-            item->setToolTip(ColName, QStringLiteral("%1 — %2").arg(
-                                          item->text(ColName),
-                                          QString::fromUtf8(ade_file_kind_name(kind))));
+            item->setText(ColKind, words);
+            item->setToolTip(ColName, QStringLiteral("%1 — %2").arg(item->text(ColName), words));
         }
         // A link carries the usual arrow, and says where it leads (F-039).
         const bool isLink = entry.kind == ADE_ENTRY_LINK_FILE ||

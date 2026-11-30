@@ -225,6 +225,24 @@ pub fn file(name: &[u8], bytes: &[u8]) -> Result<Decoded, NotDecoded> {
             prefs::SIZE
         )));
     }
+    // Named, though not decoded: say what it is (F-040).
+    let what = identify(name, bytes);
+    if matches!(
+        what.kind,
+        FileKind::Music
+            | FileKind::Picture
+            | FileKind::Icon
+            | FileKind::Sound
+            | FileKind::Iff
+            | FileKind::Packed
+            | FileKind::Archive
+            | FileKind::DiskImage
+    ) {
+        return Err(NotDecoded(format!(
+            "{}, which ADE names but does not decode yet. {DECODES}",
+            what.words
+        )));
+    }
     Err(NotDecoded(format!(
         "not a format ADE decodes yet. {DECODES}"
     )))
@@ -931,6 +949,122 @@ mod tests {
         assert_eq!(s[0].samples.len(), 100);
     }
 
+    /// An IFF `FORM` of `id`, its length `declared` (or right), holding
+    /// `body`.
+    fn form(id: [u8; 4], body: &[u8], declared: Option<u32>) -> Vec<u8> {
+        let mut out = b"FORM".to_vec();
+        let length = declared.unwrap_or(u32::try_from(body.len().saturating_add(4)).unwrap());
+        out.extend(length.to_be_bytes());
+        out.extend(id);
+        out.extend(body);
+        out
+    }
+
+    #[test]
+    fn what_was_data_is_named_where_it_can_be() {
+        let words = |name: &[u8], bytes: &[u8]| {
+            let i = identify(name, bytes);
+            (i.kind, i.words)
+        };
+        // The signature list's music, as it names it.
+        let mut med = b"MMD0".to_vec();
+        med.extend([0; 60]);
+        assert_eq!(
+            words(b"mod.tune", &med),
+            (FileKind::Music, "music (OctaMED module)".to_owned())
+        );
+        let mut gif = b"GIF89a".to_vec();
+        gif.extend([0; 20]);
+        assert_eq!(
+            words(b"x", &gif),
+            (FileKind::Picture, "a picture (GIF)".to_owned())
+        );
+        // A JPEG's next marker is a segment's; signed 16-bit data's is not.
+        assert_eq!(
+            words(
+                b"x",
+                &[0xFF, 0xD8, 0xFF, 0xE0, 0, 16, b'J', b'F', b'I', b'F', 0]
+            )
+            .0,
+            FileKind::Picture
+        );
+        assert_eq!(
+            words(b"x", &[0xFF, 0xD8, 0xFF, 0xDA, 0, 0x27, 0xFF, 0xE2]).0,
+            FileKind::Data
+        );
+        // A Workbench 1.x icon, by its magic and its name.
+        let mut old = vec![0xF3, 0x4C, 0x00, 0x12];
+        old.extend([0; 40]);
+        assert_eq!(
+            words(b"Disk.info", &old),
+            (FileKind::Icon, "a Workbench 1.x icon".to_owned())
+        );
+        assert_eq!(words(b"Disk", &old).0, FileKind::Data, "not called .info");
+        // IFF of any type, well formed; AIFF a sound.
+        assert_eq!(
+            words(b"zm", &form(*b"ECHO", &[1, 2, 3, 4], None)),
+            (FileKind::Iff, "an IFF file (ECHO)".to_owned())
+        );
+        assert_eq!(
+            words(b"x", &form(*b"CEL ", &[0; 8], None)).1,
+            "an IFF file (CEL )"
+        );
+        assert_eq!(
+            words(b"x", &form(*b"AIFF", &[0; 8], None)),
+            (FileKind::Sound, "a sound (AIFF)".to_owned())
+        );
+        // Its length past the file's end, or its type not an identifier:
+        // data, as before.
+        assert_eq!(
+            words(b"x", &form(*b"ECHO", &[0; 4], Some(400))).0,
+            FileKind::Data
+        );
+        assert_eq!(
+            words(b"x", &form(*b" ECH", &[0; 4], None)).0,
+            FileKind::Data
+        );
+        assert_eq!(
+            words(b"x", &form(*b"\x01gx\x02", &[0; 4], None)).0,
+            FileKind::Data
+        );
+        // And what was named keeps its kind, its words saying which.
+        let mut pp = b"PP20".to_vec();
+        pp.extend([0; 12]);
+        assert_eq!(
+            words(b"x", &pp),
+            (FileKind::Packed, "packed (PowerPacker PP20)".to_owned())
+        );
+        assert_eq!(
+            words(b"x", b"echo hello\n"),
+            (FileKind::Text, "text".to_owned())
+        );
+        // The Decoded tab says what it is, though it decodes none of these.
+        let e = file(b"zm", &form(*b"ECHO", &[1, 2, 3, 4], None)).unwrap_err();
+        assert!(
+            e.0.starts_with("an IFF file (ECHO), which ADE names"),
+            "{e}"
+        );
+        let e = file(b"mod.tune", &med).unwrap_err();
+        assert!(
+            e.0.starts_with("music (OctaMED module), which ADE names"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn new_kinds_come_after_data_so_old_codes_stand() {
+        let data = FileKind::ALL
+            .iter()
+            .position(|k| *k == FileKind::Data)
+            .unwrap();
+        assert_eq!(data, 18);
+        assert_eq!(
+            FileKind::ALL.iter().position(|k| *k == FileKind::Iff),
+            Some(19)
+        );
+        assert_eq!(FileKind::Iff.name(), "an IFF file");
+    }
+
     #[test]
     fn anything_else_says_what_is_decoded() {
         let e = file(b"startup-sequence", b"echo hello").unwrap_err();
@@ -1003,11 +1137,13 @@ pub enum FileKind {
     DiskImage,
     /// None of these.
     Data,
+    /// An IFF file of a type ADE does not read (F-040).
+    Iff,
 }
 
 impl FileKind {
     /// Every kind, in the order of their codes.
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::Empty,
         Self::Program,
         Self::Library,
@@ -1027,6 +1163,8 @@ impl FileKind {
         Self::Archive,
         Self::DiskImage,
         Self::Data,
+        // F-040: after data, so every older code reads the same number.
+        Self::Iff,
     ];
 
     /// The kind in a few words.
@@ -1052,6 +1190,7 @@ impl FileKind {
             Self::Archive => "an archive",
             Self::DiskImage => "a disk image",
             Self::Data => "data",
+            Self::Iff => "an IFF file",
         }
     }
 }
@@ -1059,6 +1198,124 @@ impl FileKind {
 /// What a file is, by its contents and, for a library, its name.
 #[must_use]
 pub fn kind(name: &[u8], bytes: &[u8]) -> FileKind {
+    identify(name, bytes).kind
+}
+
+/// What a file is, and how to say it: its kind, and words that may say more
+/// than the kind's own — which packer, which IFF type (F-040).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Identified {
+    /// What it is.
+    pub kind: FileKind,
+    /// In words, for a person: "packed (PowerPacker PP20)", "an IFF file
+    /// (ECHO)", or the kind's own.
+    pub words: String,
+}
+
+/// What a file is and how to say it. Everything [`kind`] named before
+/// F-040 is named as before; what was data may now be named by the
+/// signature list's music and pictures, as a Workbench 1.x icon, or as IFF
+/// of its type.
+#[must_use]
+pub fn identify(name: &[u8], bytes: &[u8]) -> Identified {
+    use ade_object::signature::{Category, SIGNATURES};
+    let kind = cascade(name, bytes);
+    if kind == FileKind::Data {
+        return named_beyond_data(name, bytes).unwrap_or(Identified {
+            kind,
+            words: kind.name().to_owned(),
+        });
+    }
+    // Which packer, archive or disk image: the signature that named it.
+    let category = match kind {
+        FileKind::Packed => Some(Category::Compressed),
+        FileKind::Archive => Some(Category::Archive),
+        FileKind::DiskImage => Some(Category::DiskImage),
+        _ => None,
+    };
+    let words = category
+        .and_then(|c| {
+            SIGNATURES
+                .iter()
+                .find(|s| s.category == c && bytes.starts_with(s.magic))
+        })
+        .map_or_else(
+            || kind.name().to_owned(),
+            |s| format!("{} ({})", kind.name(), s.name),
+        );
+    Identified { kind, words }
+}
+
+/// What a file the cascade calls data may still be named (F-040 Stage 1):
+/// music and pictures the signature list knows, a Workbench 1.x icon, and an
+/// IFF file of any type. Asked only of what would otherwise be data, so it
+/// can never rename what was named before.
+fn named_beyond_data(name: &[u8], bytes: &[u8]) -> Option<Identified> {
+    use ade_object::signature::{Category, SIGNATURES};
+    for s in SIGNATURES.iter().filter(|s| bytes.starts_with(s.magic)) {
+        // JPEG's three bytes start signed 16-bit data too — three of a
+        // game's coordinate files in the corpus: a JPEG's next marker is an
+        // application segment, its tables or a comment.
+        if s.name == "JPEG" && !matches!(bytes.get(3), Some(0xE0..=0xEF | 0xDB | 0xFE)) {
+            continue;
+        }
+        let named = match s.category {
+            Category::Audio => Some((FileKind::Music, "music")),
+            Category::Image => Some((FileKind::Picture, "a picture")),
+            _ => None,
+        };
+        if let Some((kind, words)) = named {
+            return Some(Identified {
+                kind,
+                words: format!("{words} ({})", s.name),
+            });
+        }
+    }
+    // Workbench 1.x's icons, before the `$E310` format Workbench 1.2 made
+    // ADE's icon reader's: named, not drawn — there is no source for their
+    // layout to check a reading against.
+    if bytes.starts_with(&[0xF3, 0x4C]) && name.to_ascii_lowercase().ends_with(b".info") {
+        return Some(Identified {
+            kind: FileKind::Icon,
+            words: "a Workbench 1.x icon".to_owned(),
+        });
+    }
+    let iff = iff_type(bytes)?;
+    Some(if iff == "AIFF" {
+        Identified {
+            kind: FileKind::Sound,
+            words: "a sound (AIFF)".to_owned(),
+        }
+    } else {
+        Identified {
+            kind: FileKind::Iff,
+            words: format!("an IFF file ({iff})"),
+        }
+    })
+}
+
+/// A well-formed IFF `FORM`'s type: its length within the file, and its type
+/// four printable ASCII characters with no leading space, as EA IFF 85 says
+/// an identifier is.
+fn iff_type(bytes: &[u8]) -> Option<String> {
+    if !bytes.starts_with(b"FORM") {
+        return None;
+    }
+    let length = usize::try_from(ade_endian::u32_at(bytes, 4).ok()?).ok()?;
+    if length < 4 || length.saturating_add(8) > bytes.len() {
+        return None;
+    }
+    let id = bytes.get(8..12)?;
+    let printable = id.iter().all(|&b| (0x20..=0x7E).contains(&b));
+    if !printable || id.first() == Some(&b' ') {
+        return None;
+    }
+    Some(id.iter().map(|&b| char::from(b)).collect())
+}
+
+/// The cascade [`kind`] was before F-040: what a file is, by its contents
+/// and, for a library, its name, or data.
+fn cascade(name: &[u8], bytes: &[u8]) -> FileKind {
     use ade_object::signature::{Category, SIGNATURES};
     if bytes.is_empty() {
         return FileKind::Empty;

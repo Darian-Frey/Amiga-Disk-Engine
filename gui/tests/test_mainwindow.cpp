@@ -145,6 +145,7 @@ private slots:
     void aSoundInTheDecodedViewCanBePlayedAndStopped();
     void aModulesInstrumentsCanEachBePlayed();
     void aSongIsConvertedToWhatTheDeviceTakes();
+    void filesOnceDataAreNamedInTheTreeAndTheDecodedView();
     void theDiskRowShowsItsBootCodeAndAFolderSaysItHasNone();
     void anImageIsARootWithItsEntriesBeneath();
     void aFileSelectionFillsTheHexView();
@@ -3532,6 +3533,44 @@ void TestMainWindow::aModulesInstrumentsCanEachBePlayed() {
         QCOMPARE(window.statusBar()->currentMessage(),
                  QStringLiteral("There is no audio output to play it on"));
     }
+}
+
+void TestMainWindow::filesOnceDataAreNamedInTheTreeAndTheDecodedView() {
+    // F-040: an IFF file of a type ADE does not read, and an OctaMED module,
+    // named in the Kind column and tooltip and said in the Decoded tab.
+    // Split, as a hex escape runs on through every hex digit after it.
+    QByteArray echo("FORM\0\0\0\x08"
+                    "ECHO"
+                    "\x01\x02\x03\x04",
+                    16);
+    QByteArray med("MMD0");
+    med += QByteArray(60, '\0');
+    QTemporaryDir dir;
+    const QString disk = blankDisk(dir, QStringLiteral("named.adf"));
+    const QString echoPath = dir.filePath(QStringLiteral("zm"));
+    const QString medPath = dir.filePath(QStringLiteral("mod.tune"));
+    writeFile(echoPath, echo);
+    writeFile(medPath, med);
+    MainWindow window;
+    window.setDiscardConfirmation([](const QString &) { return true; });
+    window.openImage(disk);
+    QCOMPARE(window.addFiles(browser(window)->topLevelItem(0), {echoPath, medPath}), 2);
+    QTreeWidgetItem *root = browser(window)->topLevelItem(0);
+    QTreeWidgetItem *iff = childNamed(root, QStringLiteral("zm"));
+    QTreeWidgetItem *mod = childNamed(root, QStringLiteral("mod.tune"));
+    QVERIFY(iff && mod);
+    QCOMPARE(iff->text(tree::ColKind), QStringLiteral("an IFF file (ECHO)"));
+    QCOMPARE(mod->text(tree::ColKind), QStringLiteral("music (OctaMED module)"));
+    QVERIFY2(iff->toolTip(0).endsWith(QStringLiteral("an IFF file (ECHO)")),
+             qPrintable(iff->toolTip(0)));
+
+    QTextBrowser *view = showDecoded(window, iff);
+    QVERIFY(view);
+    QVERIFY2(view->toPlainText().contains(QStringLiteral("an IFF file (ECHO), which ADE names")),
+             qPrintable(view->toPlainText()));
+    showDecoded(window, mod);
+    QVERIFY2(view->toPlainText().contains(QStringLiteral("music (OctaMED module), which ADE names")),
+             qPrintable(view->toPlainText()));
 }
 
 void TestMainWindow::aSongIsConvertedToWhatTheDeviceTakes() {

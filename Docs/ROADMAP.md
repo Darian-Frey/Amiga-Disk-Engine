@@ -267,6 +267,44 @@ Neither run is the F-001 bar, which requires a fuzz corpus rather than well-form
 
 **Acceptance:** every one of the fifteen is in the window, each with its test; the tree's open-and-expand cost stays within IMP-008's measured budget; and the screenshots show it reading cleanly in both themes. *Met 2026-11-29: each stage measured against the build before it, open and expand within a few per cent throughout.*
 
+## Phase 8 — Naming more files
+**Goal:** The file tree, the Decoded tab and the C ABI name more of what a disk holds. Today 75,998 of the corpus's 164,363 files — 46% — are called *data*. Most of those are games' own formats, with no header and nothing to name them by; but about 9,000 are formats the Amiga had in common, recognisable from their first bytes, and some ADE already knows. Identifying only: nothing here unpacks, decodes or plays a format it did not before.
+**Status:** In progress — asked for 2026-11-30, from a survey of every corpus file the window calls data, the same day. Stage 1 delivered 2026-11-30.
+**Features in scope:** F-040 (new)
+
+**Where it stands (2026-11-30):** `decode::kind` names nineteen kinds — programs, libraries, fonts, keymaps, printer drivers, icons, IFF pictures, animations and sounds, ProTracker modules and SMUS scores, text, catalogs, preferences, datatypes, packed files, archives, disk images, empty files — and calls everything else data. It consults the signature list (`ade_object::signature`) only for packers, archives and disk images, so the music and pictures that list already knows are data too. The window shows a kind as a theme icon and in the Kind column; the ABI passes it as `AdeFileKind`, 0–18.
+
+**What the survey found among the data** (first bytes, over every corpus file):
+
+| What | Files | How it is recognised |
+|---|---|---|
+| Packers ADE does not list | about 6,000 | four-byte tags: `CrM!`/`CrM2` (Crunch-Mania) 1,326, `LZNP` 832, `TPWM` 828, `RNC\x02` (Rob Northen, method 2) 674, `ICE!`/`Ice!` (Pack-Ice) 364, `PCRH` 282, `PAK2` 254, `PACK` 238, `PAC\x01` 228, `Dtpk` 226, `CHFI` 212, `CRUN` 204, `Rpck` 203, `PQ20` 190, `MCP\x14` 189, `XPKZ` 152, `TSM!` 147, `Pack` 141, `FUCK` 134, `XP10` 131 … |
+| AMOS banks | 3,799 | `AmBk` 2,580, `AmSp` (sprites) 853, `AmIc` (icons) 366 |
+| Workbench 1.x icons | about 1,730 | `$F34C`, named `.info` |
+| IFF of types ADE does not read | about 700 | `FORM` and a type: `ECHO` 165, `CEL ` 101, `DANA` 86, `MARK` 78, `TECH` 59, `AIFF` 58, `EMC2` 35 … |
+| MED and OctaMED modules | 153 | `MMD0` — already in the signature list |
+
+The rest is games' own data: 26,170 files with no extension, 4,896 named `.dat`.
+
+**Stage 1 — What ADE already knows.** No new format knowledge; the engine's `kind` and the window.
+- [x] **The signature list's music and pictures**: MED and OctaMED (`MMD0`–`MMD3`), AHX (`THX`) and GIF named as music and pictures, as the list already calls them.
+- [x] **Workbench 1.x icons**: a `.info` file beginning `$F34C` named an icon — "a Workbench 1.x icon" — though not drawn: the Decoded tab says so, and the tree keeps the theme's icon for it.
+- [x] **IFF of any type**: a well-formed `FORM` ADE does not read named as IFF with its type — "IFF (`ECHO`)" — in the Kind column, the tooltip and the Decoded tab, rather than data; and `AIFF` named a sound. A new kind, after `ADE_FILE_DATA`.
+
+  *Stage 1 delivered 2026-11-30.* **2,562 corpus files leave data, and none named before is named differently** — checked file by file against the build before it, all 164,363: 1,727 Workbench 1.x icons, 600 IFF files of 22 types (`ECHO` 165, `CEL ` 101, `DANA` 86, `MARK` 78, `TECH` 59 …), 177 OctaMED modules and 58 AIFF sounds. No AHX module or GIF is in the corpus. The engine's `decode::identify` gives a kind and words that may say more than its name; `kind` is its kind, and the cascade before F-040 runs unchanged, Stage 1's rules asked only of what it calls data, so nothing it named can be renamed. The words name the packer, archive or disk image for what was already so named — "packed (PowerPacker PP20)" — and the Kind column and tooltip show them; the Decoded tab says what a named file is before saying it is not decoded. IFF is a new kind, `ADE_FILE_IFF` = 19, after `ADE_FILE_DATA`; the ABI's `ade_file_identify` returns a kind and its words in one read. Measuring found one false start: JPEG's three-byte signature matched three of *4D Sports Boxing*'s coordinate files, signed 16-bit numbers from `$FFD8`; a JPEG is named only when its next marker is a segment's. An IFF file is named only when well formed — its length within the file and its type an identifier — which leaves *Dune II*'s `EMC2` files, whose lengths run past their ends, as data. Checked by `kinds.rs`, which holds every kind's count over the corpus (asking Stage 1's rules before the cascade fails it), by built cases in the engine (failing with the JPEG marker or IFF length checks removed), by the ABI and C smoke tests and by `filesOnceDataAreNamedInTheTreeAndTheDecodedView`.
+
+**Stage 2 — Packers.** The signature list's packers, widened.
+- [ ] **Each tag the survey found**, added to the list as a packer, but only once the corpus shows its files are packed: their bytes near-random, and, where the format's header gives an unpacked length, that length larger than the file. A tag the corpus does not bear out stays data.
+- [ ] **Named where the tag names it** — Crunch-Mania, Rob Northen's method 2, Pack-Ice — and otherwise said as it is: "packed (`TPWM`)". The Decoded tab says which packer; nothing is unpacked.
+
+**Stage 3 — AMOS banks.** A new kind, after Stage 1's.
+- [ ] **Banks named by their type**: `AmBk` with the name its header gives (`Music`, `Pac.Pic.`, `Samples` …) and its number; `AmSp` sprite banks and `AmIc` icon banks with how many images they hold; and AMOS Basic programs and bank sets if the corpus holds them.
+- [ ] **What the Decoded tab says of one**: its type, number, name, size and image count, in fields — not its pictures, which are a later decoding.
+
+**How it is checked:** a corpus test counting every file's kind, run before and after each stage, that fails if any file changes kind other than from data to a new name — so nothing that was named before is named differently — and reports how many leave data; a built file for each new rule, in the engine's tests, that fails with the rule removed; the ABI and C smoke tests for each new kind code; and a GUI test that the Kind column and Decoded tab say what each new kind is. Every count above is re-measured, not copied.
+
+**Acceptance:** about 9,000 corpus files that are data today are named — the survey's estimate, to be measured — and no file named today is named differently; every new kind has its code after `ADE_FILE_DATA`, so front ends built against the old codes read the same numbers.
+
 ## Atari Disk Engine feature map
 
 *Surveyed 2026-08-30 against `/home/azathoth/Atari-Disk-Engine` at 23,220 lines. One-directional by request: this lists what the **Atari** engine does that ADE does not. It is not a plan — nothing here is scheduled, and several entries are recorded precisely so they are not raised again.*

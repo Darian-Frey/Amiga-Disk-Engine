@@ -1707,6 +1707,78 @@ fn a_program_on_the_disk_lists_and_a_text_file_says_why_not() {
 }
 
 #[test]
+fn a_file_is_identified_in_words_that_say_more_than_its_kind() {
+    // F-040: one read gives the kind code and words — which packer, which
+    // IFF type — cut to the caller's room at a character's end.
+    use ade_core::layers::block::Geometry;
+    use ade_core::layers::filesystem::edit;
+    let when = ade_core::layers::filesystem::format::Stamp {
+        days: 17_000,
+        mins: 1,
+        ticks: 0,
+    };
+    let mut disk = blank_disk();
+    let mut add = |name: &[u8], bytes: &[u8]| {
+        edit::add_file(&mut disk, Geometry::DD_FLOPPY, 880, name, bytes, when).unwrap()
+    };
+    let echo = add(b"zm", b"FORM\0\0\0\x08ECHO\x01\x02\x03\x04");
+    let mut pp = b"PP20".to_vec();
+    pp.extend([0; 12]);
+    let packed = add(b"title.pp", &pp);
+    let notes = add(b"notes", b"plain words");
+    let (path, c_path) = fixture("identify", &disk);
+    // SAFETY: a valid path; every handle is freed once; each buffer has the
+    // room said.
+    unsafe {
+        let image = ade::ade_image_open(c_path.as_ptr(), std::ptr::null(), std::ptr::null_mut());
+        assert!(!image.is_null());
+        let identify = |block: u32, room: usize| {
+            let mut words = vec![0 as std::ffi::c_char; room.max(1)];
+            let kind = ade::ade_file_identify(
+                image,
+                ade::ADE_WHOLE_IMAGE,
+                block,
+                words.as_mut_ptr(),
+                room,
+            );
+            (
+                kind,
+                std::ffi::CStr::from_ptr(words.as_ptr())
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+        };
+        assert_eq!(
+            identify(echo, 64),
+            (19, "an IFF file (ECHO)".to_owned()),
+            "ADE_FILE_IFF"
+        );
+        assert_eq!(
+            identify(packed, 64),
+            (15, "packed (PowerPacker PP20)".to_owned()),
+            "ADE_FILE_PACKED, its kind as ade_file_kind says"
+        );
+        assert_eq!(ade::ade_file_kind(image, ade::ADE_WHOLE_IMAGE, packed), 15);
+        assert_eq!(identify(notes, 64), (11, "text".to_owned()));
+        // Cut to the room, NUL and all.
+        assert_eq!(identify(echo, 8), (19, "an IFF ".to_owned()));
+        // No room, or nowhere to write: the kind alone.
+        assert_eq!(
+            ade::ade_file_identify(image, ade::ADE_WHOLE_IMAGE, echo, std::ptr::null_mut(), 64),
+            19
+        );
+        assert_eq!(identify(echo, 0).0, 19);
+        // Null, or not a file: data.
+        assert_eq!(
+            ade::ade_file_identify(std::ptr::null(), 0, 0, std::ptr::null_mut(), 0),
+            18
+        );
+        ade::ade_image_free(image);
+    }
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
 fn a_listing_line_says_where_it_goes_and_a_name_finds_its_place() {
     let (disk, exe, plain) = code_disk();
     let (path, c_path) = fixture("disasm-lines", &disk);
@@ -1790,7 +1862,11 @@ fn a_listing_line_says_where_it_goes_and_a_name_finds_its_place() {
             std::ffi::CStr::from_ptr(ade::ade_file_kind_name(18)),
             c"data"
         );
-        assert!(std::ffi::CStr::from_ptr(ade::ade_file_kind_name(19)).is_empty());
+        assert_eq!(
+            std::ffi::CStr::from_ptr(ade::ade_file_kind_name(19)),
+            c"an IFF file"
+        );
+        assert!(std::ffi::CStr::from_ptr(ade::ade_file_kind_name(20)).is_empty());
 
         ade::ade_image_free(image);
     }

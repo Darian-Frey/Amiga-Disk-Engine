@@ -573,6 +573,18 @@ The parser reads `RDSK`, the `PART` chain and a minimal `FSHD`/`LSEG`, and every
 **Status:** Delivered 2026-11-29 — asked for the same day; see ROADMAP §Phase 7. **Stage 1 delivered 2026-11-29**: drive icons, readable sizes, a quieter disk row, fixed-width dates and protection, an unsaved mark, and an empty-tree hint. **Stage 2 delivered the same day**: health badges, sorting by any column, space bars, a choice of columns remembered, and link arrows with their targets. **Stage 3 the same day**: each `.info` file shows its own Workbench icon, decoded as its row comes on screen. **Stage 4 the same day**: file comments, deleted files shown in their folders and put back from there, and a typed name search marked in the tree.
 **Notes:** Presentation only: nothing here changes what ADE reads or writes. Fifteen suggestions, numbered in the roadmap. Needs two additions to the ABI — an entry's comment, and deleted entries placed by parent folder — both additive.
 
+### F-040 Naming more of the files a disk holds
+**Priority:** Could
+**Effort:** S · **Phase:** 8
+**Acceptance:**
+- Music and pictures the signature list already knows — MED and OctaMED, AHX, GIF — are named as such, not data.
+- A Workbench 1.x `.info` file is named an icon; an IFF file of a type ADE does not read is named IFF with its type, and `AIFF` a sound.
+- Packers found in the corpus are named, each only once the corpus shows its files are packed, and by the packer's name where the tag gives it.
+- AMOS banks are a kind of their own, with their type, name and image count in the Decoded tab.
+- No file named today is named differently; about 9,000 corpus files leave data, measured; every new kind code follows `ADE_FILE_DATA`.
+**Status:** In progress — asked for 2026-11-30; see ROADMAP §Phase 8. **Stage 1 delivered 2026-11-30**: 2,562 corpus files out of data — Workbench 1.x icons, IFF of 22 types, OctaMED modules, AIFF sounds — and none renamed; words that say which packer or IFF type in the tree and the Decoded tab; IFF a new kind after data.
+**Notes:** Identifying only: nothing is unpacked, decoded or played that was not before. Decoding AMOS banks' pictures, playing AIFF and MED, and unpacking are later work. 75,998 of the corpus's 164,363 files are data today; most are games' own formats with nothing to name them by.
+
 ## Candidate features (uncommitted)
 
 Nothing is committed here. The **Atari Disk Engine feature map** in [ROADMAP.md](ROADMAP.md#atari-disk-engine-feature-map) (surveyed 2026-08-30) is where unbuilt candidates are currently written down: it separates the genuine gaps from the differences that are already decisions (bootblock writing, themes) and the ones that are simply a different format (MSA/STX, FAT repair). A candidate graduates to an F- number here when it is committed to, not when it is listed there.

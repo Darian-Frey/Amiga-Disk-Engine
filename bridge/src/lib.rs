@@ -2885,6 +2885,65 @@ pub unsafe extern "C" fn ade_file_kind(image: *const AdeImage, partition: u32, b
     })
 }
 
+/// What the file at `block` is, as [`ade_file_kind`] says, and in words that
+/// may say more — which packer, which IFF type (F-040) — written into
+/// `words`, UTF-8 and NUL-terminated, cut to `capacity` bytes at a character's
+/// end. One read of the file for both.
+///
+/// # Safety
+/// `image` must be a live handle or null; `words` must have room for
+/// `capacity` bytes, or be null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ade_file_identify(
+    image: *const AdeImage,
+    partition: u32,
+    block: u32,
+    words: *mut c_char,
+    capacity: usize,
+) -> u32 {
+    use ade_core::decode::{FileKind, Identified};
+    let data = FileKind::ALL
+        .iter()
+        .position(|k| *k == FileKind::Data)
+        .unwrap_or(0);
+    let unread = || Identified {
+        kind: FileKind::Data,
+        words: FileKind::Data.name().to_owned(),
+    };
+    guard(u32::try_from(data).unwrap_or(0), || {
+        let found = with_image(image, None, |image| {
+            with_volume(image, partition, |volume| {
+                let entry = volume.entry_at(block).ok()?;
+                // As `ade_file_kind`: a file of many megabytes is data.
+                if entry.byte_size > 8 << 20 {
+                    return None;
+                }
+                let bytes = volume.read_file(&entry).ok()?.into_bytes();
+                Some(ade_core::decode::identify(&entry.name, &bytes))
+            })
+        })
+        .unwrap_or_else(unread);
+        if !words.is_null() && capacity > 0 {
+            let mut end = found.words.len().min(capacity.saturating_sub(1));
+            while !found.words.is_char_boundary(end) {
+                end = end.saturating_sub(1);
+            }
+            let text = found.words.as_bytes().get(..end).unwrap_or(&[]);
+            // SAFETY: the caller's contract: room for `capacity` bytes, and
+            // `end` is below it, leaving one for the NUL.
+            unsafe {
+                std::ptr::copy_nonoverlapping(text.as_ptr(), words.cast::<u8>(), end);
+                *words.add(end) = 0;
+            }
+        }
+        let at = FileKind::ALL
+            .iter()
+            .position(|k| *k == found.kind)
+            .unwrap_or(data);
+        u32::try_from(at).unwrap_or(0)
+    })
+}
+
 /// A file kind's words, for a tooltip: "a program", "an IFF picture".
 /// Static; never freed; empty for a code this build does not know.
 #[unsafe(no_mangle)]

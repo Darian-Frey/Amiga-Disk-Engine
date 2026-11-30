@@ -431,12 +431,20 @@ typedef enum {
     ADE_FILE_PACKED      = 15,
     ADE_FILE_ARCHIVE     = 16,
     ADE_FILE_DISK_IMAGE  = 17,
-    ADE_FILE_DATA        = 18
+    ADE_FILE_DATA        = 18,
+    ADE_FILE_IFF         = 19  /* an IFF file of a type ADE does not read (F-040) */
 } AdeFileKind;
 
 uint32_t    ade_file_kind(const AdeImage *image, uint32_t partition, uint32_t block);
 /* "a program", "an IFF picture": static, never freed. */
 const char *ade_file_kind_name(uint32_t kind);
+/* What the file is (an AdeFileKind), as ade_file_kind says, and in words that
+ * may say more than its kind's name — "packed (PowerPacker PP20)", "an IFF
+ * file (ECHO)", "music (OctaMED module)" (F-040) — written into `words`,
+ * UTF-8 and NUL-terminated, cut to `capacity` bytes. One read of the file for
+ * both. `words` may be NULL. */
+uint32_t    ade_file_identify(const AdeImage *image, uint32_t partition, uint32_t block,
+                              char *words, size_t capacity);
 
 /* What came off one track of the medium (F-029). */
 typedef struct {

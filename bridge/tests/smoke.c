@@ -197,6 +197,14 @@ int main(int argc, char **argv) {
             ade_disasm_free(guess);
             check(ade_file_kind(image, ADE_WHOLE_IMAGE, file_block) == ADE_FILE_TEXT,
                   "a text file's kind is text");
+            {
+                char words[32];
+                check(ade_file_identify(image, ADE_WHOLE_IMAGE, file_block, words, sizeof words) ==
+                              ADE_FILE_TEXT &&
+                          strcmp(words, "text") == 0,
+                      "identified as text, in words");
+                check(ADE_FILE_IFF == 19, "IFF follows data, so older codes stand");
+            }
             /* The views beside the listing (D-021) refuse what is not code. */
             AdeDisasm *view = ade_disasm_view(image, ADE_WHOLE_IMAGE, file_block, ADE_ASM_FUNCTIONS);
             check(view && ade_disasm_count(view) == 0 && ade_disasm_refusal(view).len > 0,

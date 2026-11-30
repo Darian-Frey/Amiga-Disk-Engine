@@ -666,6 +666,13 @@ public:
     quint32 fileKind(quint32 partition, quint32 block) const {
         return ade_file_kind(m_raw, partition, block);
     }
+    /// What the file at `block` is, and in words that may say more than its
+    /// kind's name — which packer, which IFF type (F-040). One read.
+    QPair<quint32, QString> identify(quint32 partition, quint32 block) const {
+        char words[128] = {};
+        const quint32 kind = ade_file_identify(m_raw, partition, block, words, sizeof words);
+        return {kind, QString::fromUtf8(words)};
+    }
     /// A program's runs, for the bar beside its listing.
     QVector<SegmentBar::Run> segments(quint32 partition, quint32 block) const {
         return takeSegments(ade_disasm_segments(m_raw, partition, block));
