@@ -49,6 +49,7 @@
 #include <QSpinBox>
 #include <QTableWidget>
 #include <QElapsedTimer>
+#include <QSlider>
 #include <QTimer>
 #include <QDialog>
 #include <array>
@@ -3512,8 +3513,28 @@ void TestMainWindow::aModulesInstrumentsCanEachBePlayed() {
         // It is rendered as it plays: some of it soon, not all at once.
         QTRY_VERIFY_WITH_TIMEOUT(player->songSeconds() > 0.0, 3000);
         QVERIFY(player->songSeconds() < 7.68);
+        // And a slider in the status bar says how far, moving as it goes,
+        // with the time beside it.
+        auto *position = window.findChild<QSlider *>(QStringLiteral("songPosition"));
+        auto *time = window.findChild<QLabel *>(QStringLiteral("songTime"));
+        QVERIFY(position && time);
+        QVERIFY(position->isVisibleTo(&window));
+        QVERIFY2(time->text().endsWith(QStringLiteral(" / 0:08")), qPrintable(time->text()));
+        const int first = position->value();
+        QTRY_VERIFY_WITH_TIMEOUT(position->value() > first, 3000);
+        QVERIFY(position->value() < 500);
+        // Moved, it plays from there: half way is 3.84 seconds in.
+        position->setValue(500);
+        emit position->sliderReleased();
+        QVERIFY(player->isPlayingSong());
+        QVERIFY2(player->songSeconds() >= 3.8 && player->songSeconds() < 4.5,
+                 qPrintable(QString::number(player->songSeconds())));
+        QVERIFY2(window.statusBar()->currentMessage().startsWith(QStringLiteral("Playing the song: 0:0")),
+                 qPrintable(window.statusBar()->currentMessage()));
+        QVERIFY(position->value() >= 495);
         emit view->anchorClicked(QUrl(QStringLiteral("ade-decoded:stop")));
         QVERIFY(!player->isPlaying());
+        QVERIFY(!position->isVisibleTo(&window));
         QCOMPARE(window.statusBar()->currentMessage(), QStringLiteral("Stopped"));
     } else {
         QCOMPARE(window.statusBar()->currentMessage(),

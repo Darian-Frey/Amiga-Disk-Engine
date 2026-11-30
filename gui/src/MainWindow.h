@@ -23,6 +23,8 @@ class QLineEdit;
 class QPushButton;
 class QCheckBox;
 class QTimer;
+class QSlider;
+class QLabel;
 /// How the tree stores what each row stands for.
 ///
 /// In the header rather than beside the window's implementation because the
@@ -463,6 +465,8 @@ private:
     // Fill the Decoded view for the selection, if it is showing and stale.
     void refreshDecoded();
     void showSongClock();
+    /// Play the shown module's song from `seconds` in.
+    void seekSong(double seconds);
     static QString clockTime(double seconds);
     // Fill whichever of the hex and text panes is showing and not yet filled
     // for the current selection (IMP-009).
@@ -511,6 +515,11 @@ private:
     QByteArray m_song;
     double m_songSeconds = 0;
     QTimer *m_songClock = nullptr;
+    /// How far into the song, in the status bar while one plays: a slider
+    /// to move about it with, and the time.
+    QWidget *m_songBox = nullptr;
+    QSlider *m_songPosition = nullptr;
+    QLabel *m_songTime = nullptr;
     /// View ▸ Show deleted files.
     QAction *m_showDeleted = nullptr;
     /// Waits for typing to pause before marking the search's matches.

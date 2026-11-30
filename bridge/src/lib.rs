@@ -925,6 +925,19 @@ pub unsafe extern "C" fn ade_song_render(
     })
 }
 
+/// Move on `frames` frames unheard, as if rendered, so a song can start
+/// part-way; how many were passed, fewer only at the song's end.
+///
+/// # Safety
+/// `song` must be a live handle or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ade_song_skip(song: *mut AdeSong, frames: u64) -> u64 {
+    guard(0, || {
+        // SAFETY: the caller's contract; null is checked.
+        unsafe { song.as_mut() }.map_or(0, |s| s.player.skip(frames))
+    })
+}
+
 /// Frames rendered so far.
 ///
 /// # Safety

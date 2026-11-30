@@ -59,6 +59,8 @@
 #include <QTabWidget>
 #include <QTextBrowser>
 #include <QLineEdit>
+#include <QSlider>
+#include <QStyleOptionSlider>
 #include <QTimer>
 #include <QTreeWidget>
 #include <QUrl>
@@ -435,6 +437,37 @@ int treePaneWidth(const QTreeWidget &tree) {
 // The player goes first, while the window is whole: an audio sink's
 // destructor can run the event loop, which must not reach widgets already
 // half destroyed.
+namespace {
+
+// A slider a click jumps: the handle goes where the track is clicked, and
+// drags from there, so a song can be played from anywhere with one click
+// (F-033).
+class SeekSlider : public QSlider {
+public:
+    using QSlider::QSlider;
+
+protected:
+    void mousePressEvent(QMouseEvent *e) override {
+        if (e->button() == Qt::LeftButton) {
+            QStyleOptionSlider opt;
+            initStyleOption(&opt);
+            const QRect handle =
+                style()->subControlRect(QStyle::CC_Slider, &opt, QStyle::SC_SliderHandle, this);
+            if (!handle.contains(e->position().toPoint())) {
+                const int span = std::max(1, width() - handle.width());
+                const int x = int(e->position().x()) - handle.width() / 2;
+                setValue(QStyle::sliderValueFromPosition(minimum(), maximum(), x, span));
+                emit sliderMoved(value());
+            }
+        }
+        // Now on the handle: the slider drags it from here, and letting go
+        // is its release.
+        QSlider::mousePressEvent(e);
+    }
+};
+
+}  // namespace
+
 MainWindow::~MainWindow() {
     delete m_player;
     m_player = nullptr;
@@ -853,11 +886,44 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     });
     connect(m_player, &SoundPlayer::finished, this, [this] {
         m_songClock->stop();
+        m_songBox->hide();
         statusBar()->showMessage(QStringLiteral("Stopped"));
     });
     m_songClock = new QTimer(this);
-    m_songClock->setInterval(500);
+    m_songClock->setInterval(250);
     connect(m_songClock, &QTimer::timeout, this, &MainWindow::showSongClock);
+    // How far into the song: a slider at the status bar's right while a
+    // song plays, and the time beside it, gone when it stops. Dragged or
+    // clicked, it plays the song from there.
+    m_songBox = new QWidget(this);
+    auto *songRow = new QHBoxLayout(m_songBox);
+    songRow->setContentsMargins(0, 0, 0, 0);
+    m_songPosition = new SeekSlider(Qt::Horizontal, m_songBox);
+    m_songPosition->setObjectName(QStringLiteral("songPosition"));
+    m_songPosition->setRange(0, 1000);
+    m_songPosition->setSingleStep(10);
+    m_songPosition->setPageStep(50);
+    m_songPosition->setMinimumWidth(160);
+    m_songPosition->setToolTip(QStringLiteral("Drag, or click, to play the song from there"));
+    m_songTime = new QLabel(m_songBox);
+    m_songTime->setObjectName(QStringLiteral("songTime"));
+    songRow->addWidget(m_songPosition);
+    songRow->addWidget(m_songTime);
+    m_songBox->hide();
+    statusBar()->addPermanentWidget(m_songBox);
+    const auto at = [this](int permille) { return m_songSeconds * permille / 1000.0; };
+    // While dragged, the time follows the handle; let go, the song plays
+    // from there.
+    connect(m_songPosition, &QSlider::sliderMoved, this, [this, at](int v) {
+        m_songTime->setText(QStringLiteral("%1 / %2").arg(clockTime(at(v)), clockTime(m_songSeconds)));
+    });
+    connect(m_songPosition, &QSlider::sliderReleased, this,
+            [this, at] { seekSong(at(m_songPosition->value())); });
+    // The keyboard's steps too, once the slider has taken them.
+    connect(m_songPosition, &QAbstractSlider::actionTriggered, this, [this, at](int action) {
+        if (action == QAbstractSlider::SliderMove || m_songPosition->isSliderDown()) return;
+        QTimer::singleShot(0, this, [this, at] { seekSong(at(m_songPosition->value())); });
+    });
 
     connect(m_views, &QTabWidget::currentChanged, this, [this] {
         fillVisiblePreview();
@@ -4704,9 +4770,30 @@ QString MainWindow::clockTime(double seconds) {
 
 void MainWindow::showSongClock() {
     if (!m_player->isPlayingSong()) return;
+    const double at = std::min(m_player->songSeconds(), m_songSeconds);
     statusBar()->showMessage(QStringLiteral("Playing the song: %1 of %2")
-                                 .arg(clockTime(std::min(m_player->songSeconds(), m_songSeconds)),
-                                      clockTime(m_songSeconds)));
+                                 .arg(clockTime(at), clockTime(m_songSeconds)));
+    // Not while it is being dragged: the hand leads then.
+    if (!m_songPosition->isSliderDown()) {
+        const int permille =
+            m_songSeconds > 0 ? int(std::lround(1000.0 * at / m_songSeconds)) : 0;
+        const QSignalBlocker quiet(m_songPosition);
+        m_songPosition->setValue(std::clamp(permille, 0, 1000));
+        m_songTime->setText(QStringLiteral("%1 / %2").arg(clockTime(at), clockTime(m_songSeconds)));
+    }
+    m_songBox->show();
+}
+
+void MainWindow::seekSong(double seconds) {
+    if (m_song.isEmpty()) return;
+    // A song's state is built from its start, so it is played again from
+    // there, unheard up to `seconds`.
+    if (m_player->playSong(m_song, std::clamp(seconds, 0.0, m_songSeconds))) {
+        showSongClock();
+        m_songClock->start();
+    } else {
+        statusBar()->showMessage(QStringLiteral("There is no audio output to play it on"));
+    }
 }
 
 void MainWindow::refreshDecoded() {

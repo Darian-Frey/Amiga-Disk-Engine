@@ -2185,6 +2185,13 @@ fn preferences_on_the_disk_decode_and_anything_else_says_why_not() {
         }
         assert_eq!(frames, 61_440, "7.68 seconds at 8,000");
         assert_eq!(ade::ade_song_frames_played(playing), 61_440);
+        // Started part-way: passed unheard, and as far as the song goes.
+        let part = ade::ade_song_open(module.as_ptr(), module.len(), 8000);
+        assert_eq!(ade::ade_song_skip(part, 30_000), 30_000);
+        assert_eq!(ade::ade_song_frames_played(part), 30_000);
+        assert_eq!(ade::ade_song_skip(part, 1 << 40), 31_440);
+        ade::ade_song_free(part);
+        assert_eq!(ade::ade_song_skip(std::ptr::null_mut(), 5), 0);
         assert_eq!(ade::ade_song_render(playing, out.as_mut_ptr(), 4096), 0);
         ade::ade_song_free(playing);
         // Not a module, no rate, nothing: no song.

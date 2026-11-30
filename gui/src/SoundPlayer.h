@@ -28,10 +28,11 @@ public:
     /// second, stopping whatever was playing. False, playing nothing, when
     /// there is no audio output or the sound is empty.
     bool play(const QByteArray &samples, quint32 rate);
-    /// Play a ProTracker module's song, rendered as it plays, stopping
-    /// whatever was playing. False, playing nothing, when there is no audio
-    /// output or `module` is not a module with a song.
-    bool playSong(const QByteArray &module);
+    /// Play a ProTracker module's song, rendered as it plays, from `from`
+    /// seconds in, stopping whatever was playing. False, playing nothing,
+    /// when there is no audio output or `module` is not a module with a
+    /// song.
+    bool playSong(const QByteArray &module, double from = 0.0);
     void stop();
     bool isPlaying() const { return m_sink != nullptr; }
     /// Whether what is playing is a song, and how far into it, in seconds.
@@ -61,4 +62,7 @@ private:
     QBuffer m_buffer;
     /// The song being rendered, when one is playing.
     QIODevice *m_source = nullptr;
+    /// Where in the song it started, in seconds: what the sink's clock
+    /// counts from.
+    double m_songFrom = 0.0;
 };

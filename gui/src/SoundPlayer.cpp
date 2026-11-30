@@ -150,7 +150,7 @@ QByteArray SoundPlayer::fromStereo(const qint16 *stereo, qsizetype frames,
     return out;
 }
 
-bool SoundPlayer::playSong(const QByteArray &module) {
+bool SoundPlayer::playSong(const QByteArray &module, double from) {
     stop();
     const QAudioDevice device = QMediaDevices::defaultAudioOutput();
     if (device.isNull() || module.isEmpty()) return false;
@@ -165,6 +165,13 @@ bool SoundPlayer::playSong(const QByteArray &module) {
     AdeSong *song = ade_song_open(reinterpret_cast<const uint8_t *>(module.constData()),
                                   size_t(module.size()), quint32(format.sampleRate()));
     if (!song) return false;
+    // Part-way: the song played unheard up to there, since its state is
+    // built tick by tick from its start.
+    m_songFrom = 0.0;
+    if (from > 0.0) {
+        const auto frames = quint64(std::llround(from * format.sampleRate()));
+        m_songFrom = double(ade_song_skip(song, frames)) / format.sampleRate();
+    }
     auto *source = new SongSource(song, format, this);
     source->open(QIODevice::ReadOnly);
     return start(format, source);
@@ -172,8 +179,9 @@ bool SoundPlayer::playSong(const QByteArray &module) {
 
 double SoundPlayer::songSeconds() const {
     if (!m_source || !m_sink) return 0.0;
-    // What has been heard, not what has been rendered ahead of it.
-    return double(m_sink->processedUSecs()) / 1e6;
+    // What has been heard, not what has been rendered ahead of it, from
+    // where it started.
+    return m_songFrom + double(m_sink->processedUSecs()) / 1e6;
 }
 
 bool SoundPlayer::play(const QByteArray &samples, quint32 rate) {

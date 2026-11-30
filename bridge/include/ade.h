@@ -996,6 +996,11 @@ AdeSong      *ade_song_open(const uint8_t *bytes, size_t len, uint32_t rate);
 size_t        ade_song_render(AdeSong *song, int16_t *out, size_t frames);
 /* Frames rendered so far. */
 uint64_t      ade_song_frames_played(const AdeSong *song);
+/* Move on `frames` frames unheard, as if they had been rendered — every note,
+ * effect and sample where it would be — so a song can start part-way: a song's
+ * state is built tick by tick from its start. How many were passed, fewer only
+ * at the song's end. */
+uint64_t      ade_song_skip(AdeSong *song, uint64_t frames);
 void          ade_song_free(AdeSong *song);
 void        ade_decoded_free(AdeDecoded *decoded);
 

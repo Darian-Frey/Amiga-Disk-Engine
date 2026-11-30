@@ -868,6 +868,25 @@ impl Player {
         !self.ended
     }
 
+    /// Move on `frames` frames unheard, as if they had been rendered — every
+    /// note, effect, sample position and filter where it would be — so a
+    /// song can be started part-way. How many were passed, fewer only at
+    /// the song's end. A song's state is built tick by tick from its start,
+    /// so this is the only way into its middle.
+    pub fn skip(&mut self, frames: u64) -> u64 {
+        let mut scratch = [0i16; 2 * 4096];
+        let mut left = frames;
+        while left > 0 {
+            let want = usize::try_from(left.min(4096)).unwrap_or(4096);
+            let done = self.render(scratch.get_mut(..want.saturating_mul(2)).unwrap_or(&mut []));
+            left = left.saturating_sub(u64::try_from(done).unwrap_or(0));
+            if done < want {
+                break;
+            }
+        }
+        frames.saturating_sub(left)
+    }
+
     /// Render up to `out.len() / 2` frames of interleaved left and right
     /// into `out`; how many were rendered, fewer only at the song's end.
     pub fn render(&mut self, out: &mut [i16]) -> usize {
@@ -1384,6 +1403,35 @@ mod tests {
             buf[2 * 30]
         };
         assert!(rise(0xE, 0x00) < rise(0xE, 0x01));
+    }
+
+    #[test]
+    fn a_song_skipped_part_way_plays_on_exactly_as_if_played_through() {
+        // Notes, a slide and a loop, so there is state to carry.
+        let bytes = module(&[
+            (0, 0, (428, 2, 0x1, 0x02)),
+            (2, 1, (214, 1, 0x4, 0x48)),
+            (5, 2, (320, 2, 0xA, 0x02)),
+        ]);
+        let mut through = player(&bytes, 8000);
+        // 64 rows at speed 6, tempo 125: 61,440 frames at 8,000.
+        let mut all = vec![0i16; 2 * 70_000];
+        let n = through.render(&mut all);
+        let mut skipped = player(&bytes, 8000);
+        assert_eq!(skipped.skip(7_777), 7_777);
+        assert_eq!(skipped.frames_played(), 7_777);
+        let mut rest = vec![0i16; 2 * 70_000];
+        let m = skipped.render(&mut rest);
+        assert_eq!(m, n - 7_777);
+        assert_eq!(
+            rest[..2 * m],
+            all[2 * 7_777..2 * n],
+            "the same frames, to the byte"
+        );
+        // Past the end: as far as it goes.
+        let mut far = player(&bytes, 8000);
+        assert_eq!(far.skip(1 << 40), n as u64);
+        assert!(far.ended());
     }
 
     #[test]
