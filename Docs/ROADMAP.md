@@ -309,6 +309,38 @@ The rest is games' own data: 26,170 files with no extension, 4,896 named `.dat`.
 
 **Acceptance:** about 9,000 corpus files that are data today are named — the survey's estimate, to be measured — and no file named today is named differently; every new kind has its code after `ADE_FILE_DATA`, so front ends built against the old codes read the same numbers. *Met 2026-11-30: 13,999 files leave data — 75,998 to 61,999 — checked file by file at each stage, with 1,727 Workbench 1.x drawer records said in words besides; IFF and AMOS are codes 19 and 20.*
 
+## Phase 9 — Assembly that says what it does
+**Goal:** The Assembly tab makes clearer what a program *does*, not only what each instruction is: a line read with its context — a library call's arguments, a hardware write's bits, an OS structure's field, a comparison and the branch that acts on it — the code's shape seen at a glance, the Amiga's own data and timing shown as such, and a function readable as structured code. Everything still claims only what the code proves (D-021): nothing here guesses.
+**Status:** Planned — asked for 2026-11-30, from twelve suggestions made that day after a look at what the tab already does.
+**Features in scope:** F-041 (new)
+
+**Where it stands (2026-11-30):** F-032, F-036 and F-037 — every 68000 instruction decoded and checked against objdump, a plain-words explanation of each with custom-chip and CIA registers named, library calls named where the code proves the base, a heading at each function ("called from 3 places"), functions, cross-references, a call graph, strings and variables, drawn flow and call graphs, following targets with Back and Forward, Find, colouring by control flow, the user's names and comments, and export that rebuilds the program. Each instruction is explained alone: `cmp.l 0(a4,d0.l),d1` and the `bge.s` after it are two unrelated lines.
+
+**Stage 0 — The decision first.** D-021 loosened D-019 for five named items "and no further"; these twelve go past them. A decisions entry, **D-025**, before any code: what each item may claim, from which sources, checked against what — the same rules as D-021 (follow the code, name only what is proved, two independent transcriptions of any table), applied to argument values, structure offsets, copper lists, cycle counts, register use and structured code; and where an item cannot meet them, what it shows instead.
+
+**Stage 1 — Reading a line.** In the engine's explanations, so the listing, the CLI and the ABI all say them.
+- [ ] **Library call arguments** (suggestion 1): `jsr _LVOOpenLibrary(a6)` reads `OpenLibrary(libName = a1 "dos.library", version = d0 33)` — each argument's name and register from AROS's descriptions, held to D-021 part 3's two-source rule, and its value only where the walk proves it.
+- [ ] **Hardware writes decoded bit by bit** (2): a constant written to DMACON, INTENA, INTREQ, ADKCON, BPLCON0–2, the CIAs' control and port registers and the like says which bits it sets or clears and what each does — "DMACON: set sprite and copper DMA" — from the *Hardware Reference Manual*, as `hardware.rs` already names the registers.
+- [ ] **OS structure fields** (3): an offset from a base the walk proves reads as the field — `$114(a6)` as `ExecBase->ThisTask`; in boot code, `io_Command` and `io_Data` of the IO request AmigaDOS passes — from AROS's include files, two transcriptions agreeing.
+- [ ] **A comparison read with its branch** (4): `cmp.w #5,d0` then `bgt.s lab_0042` explained together — "if d0.w > 5, go to lab_0042" — whenever the branch's condition comes straight from the instruction before it.
+
+**Stage 2 — Seeing the shape.** The window, from what the walks already know.
+- [ ] **Branch arrows** (5): a gutter beside the listing drawing each branch within a function to its target, so loops and choices show as lines.
+- [ ] **Fuller function headings** (6): above each function, what calls it, what it calls — library calls by name — and the registers it saves, from the walks and the cross-references.
+- [ ] **Loops marked** (7): backward branches and `dbra` counters tagged as loops in the listing and the gutter, nested ones by depth.
+- [ ] **A register or label lit where it is used** (8): pointing at one marks every use in the function.
+
+**Stage 3 — The Amiga's own.**
+- [ ] **Copper lists** (9): data the code proves it hands the copper — a constant or relocated address written to `COP1LC` or `COP2LC` — listed as copper instructions (`MOVE BPLCON0,$1200`, `WAIT line $2c`), not `dc.w`; a list the walk cannot prove is left as data.
+- [ ] **Cycle counts** (10): each instruction's 68000 timing, and a loop's per pass, from Motorola's tables, transcribed twice — or another independent check D-025 names.
+- [ ] **What a function uses** (11): the registers it reads before it writes them (its inputs), the ones it saves and restores, and its stack frame (`link`, `movem`), from the walk of each function.
+
+**Stage 4 — A function as structured code** (12): a view of one function as nested `if`, `else`, `while` and loops, built from its flow graph — each condition and assignment in the explanation's own words — and the instructions it stands for beside it. A function whose graph does not reduce to those shapes is shown as the graph is, with its jumps, never forced.
+
+**How it is checked:** each table — argument registers, structure offsets, register bits, cycle times — from two independent transcriptions that must agree, as D-021 part 3 requires of library names; each proved value or named field checked against what the walk proved on built programs, and over the corpus for a count of what is named and that nothing is named without proof; the export still rebuilds every corpus program; GUI tests for the gutter, headings, loops and highlighting; and the structured view checked to stand for exactly its function's instructions — every instruction in it once, none added.
+
+**Acceptance:** the twelve in the tab, each with its test; nothing named or valued that the code does not prove; every table checked against a second transcription; the export unchanged in what it rebuilds.
+
 ## Atari Disk Engine feature map
 
 *Surveyed 2026-08-30 against `/home/azathoth/Atari-Disk-Engine` at 23,220 lines. One-directional by request: this lists what the **Atari** engine does that ADE does not. It is not a plan — nothing here is scheduled, and several entries are recorded precisely so they are not raised again.*

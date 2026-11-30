@@ -585,6 +585,18 @@ The parser reads `RDSK`, the `PART` chain and a minimal `FSHD`/`LSEG`, and every
 **Status:** Delivered 2026-11-30 — asked for the same day; see ROADMAP §Phase 8. 13,999 corpus files leave data, none renamed. **Stage 1 delivered 2026-11-30**: IFF of 22 types, OctaMED modules and AIFF sounds out of data, and none renamed; words that say which packer or IFF type in the tree and the Decoded tab; IFF a new kind after data. **Stage 2 the same day**: 9,236 files packed, by 61 tags the corpus bears out, named by packer where an independent source names the tag. Workbench 1.x's drawer records, which Stage 1 called icons, are data said in words (BUG-042). **Stage 3 the same day**: 3,928 AMOS banks, bank sets and programs, read only when their lengths add up, a kind of their own with their fields in the Decoded tab.
 **Notes:** Identifying only: nothing is unpacked, decoded or played that was not before. Decoding AMOS banks' pictures, playing AIFF and MED, and unpacking are later work. 75,998 of the corpus's 164,363 files are data today; most are games' own formats with nothing to name them by.
 
+### F-041 Assembly that says what it does
+**Priority:** Could
+**Effort:** L · **Phase:** 9
+**Acceptance:**
+- A library call shows its arguments by name and register, and their values where the walk proves them; a constant written to a hardware register says which bits it sets and what they do; an offset from a proved base reads as the OS structure's field; a comparison and the branch it decides read as one condition.
+- Branches within a function are drawn as arrows beside the listing; loops are marked; each function's heading says what calls it, what it calls and what it saves; pointing at a register or label marks its uses.
+- Copper lists the code proves it hands the copper are listed as copper instructions; each instruction shows its 68000 cycle count, and a loop its count per pass; each function shows its inputs, saved registers and stack frame.
+- One function at a time can be read as structured code, standing for exactly its instructions.
+- Nothing is named or valued that the code does not prove; every table checked against a second transcription; the export still rebuilds every corpus program.
+**Status:** Planned 2026-11-30 — asked for the same day; see ROADMAP §Phase 9.
+**Notes:** Twelve suggestions, numbered in the roadmap. Past D-021's five items, so a decision, D-025, comes first (Stage 0). Builds on F-032, F-036 and F-037.
+
 ## Candidate features (uncommitted)
 
 Nothing is committed here. The **Atari Disk Engine feature map** in [ROADMAP.md](ROADMAP.md#atari-disk-engine-feature-map) (surveyed 2026-08-30) is where unbuilt candidates are currently written down: it separates the genuine gaps from the differences that are already decisions (bootblock writing, themes) and the ones that are simply a different format (MSA/STX, FAT repair). A candidate graduates to an F- number here when it is committed to, not when it is listed there.

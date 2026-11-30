@@ -152,7 +152,7 @@ Full commands, the lint set and why each lint is there, in [BUILD.md](Docs/BUILD
 
 | Document | Contents |
 |---|---|
-| [FEATURES.md](Docs/FEATURES.md) | Capability list F-001…F-040, with priorities and acceptance criteria |
+| [FEATURES.md](Docs/FEATURES.md) | Capability list F-001…F-041, with priorities and acceptance criteria |
 | [ROADMAP.md](Docs/ROADMAP.md) | Phased plan, Phase 0…7, referencing feature IDs |
 | [ARCHITECTURE.md](Docs/ARCHITECTURE.md) | Layered pipeline, module responsibilities, invariants |
 | [DECISIONS.md](Docs/DECISIONS.md) | Design-decision log D-001…D-024, with reversal conditions |
