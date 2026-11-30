@@ -11,8 +11,10 @@ Effort vocabulary: trivial | small | medium | large.
 
 ## Suggested
 
+## Applied
+
 ### IMP-033 The song player's edge cases rest on ProTracker's source as recalled, not on ProTracker
-**Status:** suggested
+**Status:** applied
 **Effort:** large
 **Found:** 2026-11-29, measuring the song player (F-033) against libopenmpt and libxmp.
 
@@ -24,7 +26,12 @@ Effort vocabulary: trivial | small | medium | large.
 
 **Trade-offs.** FS-UAE would have to record what Paula plays, which the harness does not yet do, and ProTracker driven without a person — loading a module and pressing play from a script. Every disagreement found is on files that lean on a quirk, which are few; music that sticks to table notes and ordinary effects already agrees with libopenmpt at a median of 0.999 in loudness and in spectra.
 
-## Applied
+**Applied 2026-11-30, and better than proposed.** No recording was needed, nor ProTracker driven by hand: the corpus holds ProTracker 2.1A's replay routine itself — `PT-Play_2.1a.s`, "Protracker V2.1A Playroutine", Peter Hanning 1992, in `Protracker/Docs` on *ProTracker v3.61*'s disk. `src/api/tests/protracker.rs` cuts it out at run time, sends its writes to Paula's registers into memory, assembles it with vasm into a program that calls it once a tick and logs what it told Paula (`protracker/driver.s`), runs the programs on Workbench in FS-UAE, and compares each log with ADE's player tick by tick: every channel's period and volume registers, every note's start, position and length, and its loop. The routine settled the readings this entry named — a period between notes plays as the next table period at or below it, 124 as 120, as ADE had it and libopenmpt and libxmp do not; an arpeggio after a fine slide arpeggiates from the note that finds — and found four bugs: the period tables themselves (BUG-038), registers rewritten where ProTracker keeps them (BUG-039), samples not played as Paula plays them (BUG-040), and the remaining edge readings (BUG-041), all fixed. With them, **all 302 corpus modules that set no tempo agree with the routine on every tick**, as do ten modules built for every effect and quirk; and breaking a table entry, the period kept through an `E` command, or a loop from 0 each fails the built modules.
+
+A game's copy came first: *Roton*'s disk ships its source with an earlier ProTracker 2 routine in it. Its tone portamento searches its table from an address left over from the effect number — odd on a 68000 — which ProTracker cannot have done; *Arazmax*'s deleted blocks hold the same. A copy is evidence of what that copy does; the program's own disk is the reference.
+
+Left as the routine has it, and said in `replay.rs`: 2.1A's tone portamento steps 37 periods a finetune through tables of 36, and its first slide after starting moves by nothing — later versions changed both. Not modelled: what an arpeggio reads past the last table (the routine's own variables), and Paula's shortest period. Tempo (`F20`–`FFF`) is the CIA routine's; the routine here, the vertical-blank one, reads every `Fxx` as a speed, so modules that set a tempo are left out of the comparison.
+
 
 ### IMP-032 A partition that holds no AmigaDOS volume cannot be formatted, from any surface
 **Status:** applied

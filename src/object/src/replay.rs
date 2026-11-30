@@ -1,28 +1,48 @@
-//! Playing a ProTracker module (F-033): the song, as ProTracker plays it on
-//! a PAL Amiga, rendered as 16-bit stereo.
+//! Playing a ProTracker module (F-033): the song, as ProTracker 2.1A's replay
+//! routine plays it on a PAL Amiga, rendered as 16-bit stereo.
 //!
-//! The song is sequenced as [`tracker`]'s walk sequences it — speed and
+//! **What plays each tick is ProTracker 2.1A's.** Every channel keeps what
+//! the routine keeps — the note and command of its last cell, its sample's
+//! start, length and loop, its period, finetune and volume, its slide,
+//! vibrato, tremolo, glissando and invert-loop state — and changes Paula's
+//! registers only where the routine writes them: a period or volume holds
+//! until something writes it, so a vibrato's last swing stays through a row
+//! of `E` commands and a tremolo's last level through a row with no effect.
+//! Its quirks are its own and are kept: a note between table periods plays
+//! as the next table period at or below it; an arpeggio past a table's last
+//! note reads on into the next finetune's table; tone portamento finds its
+//! note by stepping 37 periods a finetune through tables of 36, and a
+//! negative finetune's a note lower; the first slide after the song starts
+//! moves by nothing; a sample offset is added twice, once before the note
+//! starts and once after; and tremolo's ramp is signed by the vibrato's
+//! position. Checked tick by tick against the routine itself, as
+//! ProTracker's own disk ships it, run on an Amiga in FS-UAE (IMP-033).
+//!
+//! **The song is sequenced as [`tracker`]'s walk sequences it** — speed and
 //! tempo, position jumps, pattern breaks, loops and delays, ending at the end
 //! of the order list or at a row played before — so it plays for as long as
-//! the module's fields say, the length the corpus test checks against
-//! libopenmpt. Each row sets notes, instruments and effects on tick 0; the
-//! slides, vibrato, tremolo, arpeggio, retriggers, cuts and delays run on the
-//! ticks after.
+//! the module's fields say. `F20`–`FFF` set the tempo, as ProTracker's CIA
+//! routine reads them; its vertical-blank one, the one checked here, reads
+//! every `Fxx` as a speed.
 //!
-//! Each channel plays its sample as Paula did: one sample value held until
-//! the next, at the PAL clock divided by the period, with no interpolation;
-//! channels 1 and 4 on the left, 2 and 3 on the right, as the Amiga's
-//! outputs were wired. A sample plays to its loop's end and then repeats its
-//! loop, or stops at its end if it has none. Both outputs then pass through
-//! the Amiga 500's filters: its fixed low-pass, a resistor and capacitor
-//! at 4,420 Hz, and the "LED" filter, two poles at 3,275 Hz, which `E00`
-//! turns on and `E01` off.
+//! **Each channel plays as Paula did.** A note starts the sample from its
+//! start (or offset) for its length; when that runs out Paula reloads
+//! whatever location and length are in its registers at that moment, which
+//! the routine sets to the instrument's loop on every row — so an instrument
+//! given without a note plays its loop when the sample now sounding next
+//! ends, and a sample with no loop ends in a loop of its first two bytes,
+//! which the routine clears when it starts. One sample value is held until
+//! the next, at the PAL clock over the period, with no interpolation;
+//! channels 1 and 4 on the left, 2 and 3 on the right, as the outputs were
+//! wired; and both outputs through the Amiga 500's filters, its fixed
+//! low-pass, a resistor and capacitor at 4,420 Hz, and the "LED" filter, two
+//! poles at 3,275 Hz, which `E00` turns on and `E01` off.
 //!
-//! Not played: `E3x` glissando, `EFx` funk repeat, and `8xx` and `E8x`, which
-//! ProTracker gave no meaning. Periods for finetunes other than 0 are
-//! computed — the note's period divided by 2 to the power of an eighth of a
-//! semitone — rather than copied from ProTracker's tables, which round them
-//! the same way.
+//! Not modelled: Paula's shortest period, below which its DMA cannot fetch
+//! samples as fast as asked; what the routine reads past its last period
+//! table — its own variables — which is 0 here; and a length of 0, which
+//! Paula reads as 65,536 words of whatever memory follows and which is
+//! silence here, as every tracker plays an empty sample.
 
 use std::collections::HashSet;
 
@@ -43,11 +63,80 @@ const MAX_ROWS: usize = 128 * 64 * 16;
 const PERIOD_MIN: u16 = 113;
 const PERIOD_MAX: u16 = 856;
 
-/// ProTracker's periods for finetune 0, C-1 to B-3.
-const NOTES: [u16; 36] = [
+/// ProTracker's periods: 36 notes, C-1 to B-3, for each finetune in the order
+/// its nibble counts them, 0 to 7 and then -8 to -1, as its replay routine
+/// holds them — one after another, so an arpeggio past a table's last note
+/// reads the next table, as ProTracker's does.
+const PERIODS: [u16; 576] = [
+    // Finetune 0
     856, 808, 762, 720, 678, 640, 604, 570, 538, 508, 480, 453, 428, 404, 381, 360, 339, 320, 302,
     285, 269, 254, 240, 226, 214, 202, 190, 180, 170, 160, 151, 143, 135, 127, 120, 113,
+    // Finetune 1
+    850, 802, 757, 715, 674, 637, 601, 567, 535, 505, 477, 450, 425, 401, 379, 357, 337, 318, 300,
+    284, 268, 253, 239, 225, 213, 201, 189, 179, 169, 159, 150, 142, 134, 126, 119, 113,
+    // Finetune 2
+    844, 796, 752, 709, 670, 632, 597, 563, 532, 502, 474, 447, 422, 398, 376, 355, 335, 316, 298,
+    282, 266, 251, 237, 224, 211, 199, 188, 177, 167, 158, 149, 141, 133, 125, 118, 112,
+    // Finetune 3
+    838, 791, 746, 704, 665, 628, 592, 559, 528, 498, 470, 444, 419, 395, 373, 352, 332, 314, 296,
+    280, 264, 249, 235, 222, 209, 198, 187, 176, 166, 157, 148, 140, 132, 125, 118, 111,
+    // Finetune 4
+    832, 785, 741, 699, 660, 623, 588, 555, 524, 495, 467, 441, 416, 392, 370, 350, 330, 312, 294,
+    278, 262, 247, 233, 220, 208, 196, 185, 175, 165, 156, 147, 139, 131, 124, 117, 110,
+    // Finetune 5
+    826, 779, 736, 694, 655, 619, 584, 551, 520, 491, 463, 437, 413, 390, 368, 347, 328, 309, 292,
+    276, 260, 245, 232, 219, 206, 195, 184, 174, 164, 155, 146, 138, 130, 123, 116, 109,
+    // Finetune 6
+    820, 774, 730, 689, 651, 614, 580, 547, 516, 487, 460, 434, 410, 387, 365, 345, 325, 307, 290,
+    274, 258, 244, 230, 217, 205, 193, 183, 172, 163, 154, 145, 137, 129, 122, 115, 109,
+    // Finetune 7
+    814, 768, 725, 684, 646, 610, 575, 543, 513, 484, 457, 431, 407, 384, 363, 342, 323, 305, 288,
+    272, 256, 242, 228, 216, 204, 192, 181, 171, 161, 152, 144, 136, 128, 121, 114, 108,
+    // Finetune -8
+    907, 856, 808, 762, 720, 678, 640, 604, 570, 538, 508, 480, 453, 428, 404, 381, 360, 339, 320,
+    302, 285, 269, 254, 240, 226, 214, 202, 190, 180, 170, 160, 151, 143, 135, 127, 120,
+    // Finetune -7
+    900, 850, 802, 757, 715, 675, 636, 601, 567, 535, 505, 477, 450, 425, 401, 379, 357, 337, 318,
+    300, 284, 268, 253, 238, 225, 212, 200, 189, 179, 169, 159, 150, 142, 134, 126, 119,
+    // Finetune -6
+    894, 844, 796, 752, 709, 670, 632, 597, 563, 532, 502, 474, 447, 422, 398, 376, 355, 335, 316,
+    298, 282, 266, 251, 237, 223, 211, 199, 188, 177, 167, 158, 149, 141, 133, 125, 118,
+    // Finetune -5
+    887, 838, 791, 746, 704, 665, 628, 592, 559, 528, 498, 470, 444, 419, 395, 373, 352, 332, 314,
+    296, 280, 264, 249, 235, 222, 209, 198, 187, 176, 166, 157, 148, 140, 132, 125, 118,
+    // Finetune -4
+    881, 832, 785, 741, 699, 660, 623, 588, 555, 524, 494, 467, 441, 416, 392, 370, 350, 330, 312,
+    294, 278, 262, 247, 233, 220, 208, 196, 185, 175, 165, 156, 147, 139, 131, 123, 117,
+    // Finetune -3
+    875, 826, 779, 736, 694, 655, 619, 584, 551, 520, 491, 463, 437, 413, 390, 368, 347, 328, 309,
+    292, 276, 260, 245, 232, 219, 206, 195, 184, 174, 164, 155, 146, 138, 130, 123, 116,
+    // Finetune -2
+    868, 820, 774, 730, 689, 651, 614, 580, 547, 516, 487, 460, 434, 410, 387, 365, 345, 325, 307,
+    290, 274, 258, 244, 230, 217, 205, 193, 183, 172, 163, 154, 145, 137, 129, 122, 115,
+    // Finetune -1
+    862, 814, 768, 725, 684, 646, 610, 575, 543, 513, 484, 457, 431, 407, 384, 363, 342, 323, 305,
+    288, 272, 256, 242, 228, 216, 203, 192, 181, 171, 161, 152, 144, 136, 128, 121, 114,
 ];
+
+/// A word's low twelve bits: a cell's period, or its effect and parameter.
+const fn low12(v: u16) -> u16 {
+    v & 0x0FFF
+}
+
+/// A word as the 68000 compares it, signed.
+fn signed(v: u16) -> i16 {
+    i16::from_ne_bytes(v.to_ne_bytes())
+}
+
+/// A byte as the 68000 tests it, signed.
+fn signed_byte(v: u8) -> i8 {
+    i8::from_ne_bytes([v])
+}
+
+/// A period from the tables, or 0 past their end.
+fn table(i: usize) -> u16 {
+    PERIODS.get(i).copied().unwrap_or(0)
+}
 
 /// ProTracker's vibrato and tremolo sine, half a cycle.
 const SINE: [u8; 32] = [
@@ -55,46 +144,511 @@ const SINE: [u8; 32] = [
     235, 224, 212, 197, 180, 161, 141, 120, 97, 74, 49, 24,
 ];
 
-/// One instrument, as it is played.
-#[derive(Debug, Clone, Default)]
-struct Instrument {
-    data: Vec<i8>,
-    /// Where it stops, or wraps: its end, or its loop's end.
-    end: usize,
-    /// Where a loop starts again, if it loops.
-    loop_start: Option<usize>,
+/// How fast `EFx` inverts a loop, by its `x`.
+const FUNK: [u8; 16] = [0, 5, 6, 7, 8, 10, 11, 13, 16, 19, 22, 26, 32, 43, 64, 128];
+
+/// A sample's header, as the routine reads it: where it starts in the
+/// module, and its length, loop start and loop length in words.
+#[derive(Debug, Clone, Copy, Default)]
+struct Sample {
+    start: usize,
+    length: u16,
+    finetune: u8,
     volume: u8,
-    finetune: i8,
+    repeat: u16,
+    replen: u16,
 }
 
-/// One channel's state.
+/// What one channel tells Paula as a tick begins: the period and volume in
+/// its registers, whether a note started on this tick, and where in the
+/// module's file and for how long; and the loop Paula will play after it.
+/// What ProTracker's own replay routine is compared by (IMP-033).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Voice {
+    /// The period register, 0 before any note.
+    pub period: u16,
+    /// The volume register, 0 to 64.
+    pub volume: u8,
+    /// Whether a note started — or restarted — on this tick.
+    pub started: bool,
+    /// Where in the file the last note started, and how many words it
+    /// plays before its loop.
+    pub start: Option<(usize, u16)>,
+    /// Where Paula goes when what is playing ends: a place in the file and
+    /// a length in words.
+    pub then: (usize, u16),
+}
+
+/// One channel: the routine's record of it, and Paula's registers.
 #[derive(Debug, Clone, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "the routine's flags and Paula's, each one of its own"
+)]
 struct Channel {
-    instrument: Option<usize>,
-    playing: bool,
-    pos: f64,
+    // The routine's record (its `n_` fields).
+    note: u16,
+    cmd: u16,
+    start: usize,
+    length: u16,
+    loop_start: usize,
+    replen: u16,
+    wave_start: usize,
     period: u16,
-    out_period: u16,
+    finetune: u8,
     volume: u8,
-    out_volume: u8,
-    finetune: i8,
-    effect: u8,
-    param: u8,
+    wanted: u16,
+    porta_up: bool,
     porta_speed: u8,
-    porta_target: u16,
-    vib_speed: u8,
-    vib_depth: u8,
+    vib_cmd: u8,
     vib_pos: u8,
-    vib_wave: u8,
-    trem_speed: u8,
-    trem_depth: u8,
+    trem_cmd: u8,
     trem_pos: u8,
-    trem_wave: u8,
-    offset: u8,
-    /// A note held back by `EDx`: its period, at tick `x`.
-    delayed: Option<(u16, u32)>,
-    loop_row: usize,
-    loop_count: u8,
+    wave_control: u8,
+    gliss_funk: u8,
+    sample_offset: u8,
+    funk_offset: u8,
+    // Paula's registers, and what it is playing.
+    reg_period: u16,
+    reg_volume: u8,
+    reg_start: usize,
+    reg_length: u16,
+    block_start: usize,
+    block_bytes: usize,
+    pos: f64,
+    playing: bool,
+    /// The note restarted on this tick, and DMA is to start it.
+    restart: bool,
+    started: bool,
+    started_at: Option<(usize, u16)>,
+}
+
+impl Channel {
+    const fn effect(&self) -> u8 {
+        ((self.cmd >> 8) & 0x0F) as u8
+    }
+
+    const fn param(&self) -> u8 {
+        (self.cmd & 0xFF) as u8
+    }
+
+    /// The routine's `mt_PerNop`: the period register set to the period.
+    const fn per_nop(&mut self) {
+        self.reg_period = self.period;
+    }
+
+    /// The routine's `mt_DoRetrig` and a note's start: Paula restarts the
+    /// sample from its start for its length.
+    const fn restart(&mut self) {
+        self.reg_start = self.start;
+        self.reg_length = self.length;
+        self.restart = true;
+        self.started = true;
+        self.started_at = Some((self.start, self.length));
+    }
+}
+
+/// What every channel shares: the module in memory, which `EFx` changes;
+/// the slide mask; and the filter.
+struct Shared<'a> {
+    memory: &'a mut [i8],
+    samples: &'a [Sample],
+    low_mask: &'a mut u8,
+    led: &'a mut bool,
+}
+
+/// The routine's `mt_UpdateFunk`: `EFx` inverting the loop a byte at a time.
+fn update_funk(ch: &mut Channel, shared: &mut Shared<'_>) {
+    let speed = usize::from(ch.gliss_funk >> 4);
+    if speed == 0 {
+        return;
+    }
+    ch.funk_offset = ch
+        .funk_offset
+        .wrapping_add(FUNK.get(speed).copied().unwrap_or(0));
+    if ch.funk_offset & 0x80 == 0 {
+        return;
+    }
+    ch.funk_offset = 0;
+    let end = ch
+        .loop_start
+        .saturating_add(usize::from(ch.replen).saturating_mul(2));
+    let mut at = ch.wave_start.saturating_add(1);
+    if at >= end {
+        at = ch.loop_start;
+    }
+    ch.wave_start = at;
+    if let Some(b) = shared.memory.get_mut(at) {
+        *b = !*b;
+    }
+}
+
+/// The routine's `mt_PortaUp`, through the slide mask.
+fn porta_up(ch: &mut Channel, shared: &mut Shared<'_>) {
+    let by = u16::from(ch.param() & *shared.low_mask);
+    *shared.low_mask = 0xFF;
+    ch.period = ch.period.wrapping_sub(by);
+    if ch.period & 0x0FFF < PERIOD_MIN {
+        ch.period = (ch.period & 0xF000) | PERIOD_MIN;
+    }
+    ch.reg_period = ch.period & 0x0FFF;
+}
+
+/// The routine's `mt_PortaDown`, through the slide mask.
+fn porta_down(ch: &mut Channel, shared: &mut Shared<'_>) {
+    let by = u16::from(ch.param() & *shared.low_mask);
+    *shared.low_mask = 0xFF;
+    ch.period = ch.period.wrapping_add(by);
+    if ch.period & 0x0FFF >= PERIOD_MAX {
+        ch.period = (ch.period & 0xF000) | PERIOD_MAX;
+    }
+    ch.reg_period = ch.period & 0x0FFF;
+}
+
+/// The routine's `mt_SetTonePorta`: the note a tone portamento heads for.
+fn set_tone_porta(ch: &mut Channel) {
+    let note = ch.note & 0x0FFF;
+    let base = usize::from(ch.finetune).saturating_mul(37);
+    let mut idx = (0..37usize)
+        .find(|&i| note >= table(base.saturating_add(i)))
+        .unwrap_or(35);
+    if ch.finetune & 8 != 0 && idx != 0 {
+        idx = idx.saturating_sub(1);
+    }
+    let wanted = table(base.saturating_add(idx));
+    ch.wanted = wanted;
+    ch.porta_up = false;
+    if wanted == ch.period {
+        ch.wanted = 0;
+    } else if signed(wanted) < signed(ch.period) {
+        ch.porta_up = true;
+    }
+}
+
+/// The routine's `mt_TonePortNoChange`.
+fn tone_porta(ch: &mut Channel) {
+    if ch.wanted == 0 {
+        return;
+    }
+    let speed = u16::from(ch.porta_speed);
+    if ch.porta_up {
+        ch.period = ch.period.wrapping_sub(speed);
+        if signed(ch.wanted) >= signed(ch.period) {
+            ch.period = ch.wanted;
+            ch.wanted = 0;
+        }
+    } else {
+        ch.period = ch.period.wrapping_add(speed);
+        if signed(ch.wanted) <= signed(ch.period) {
+            ch.period = ch.wanted;
+            ch.wanted = 0;
+        }
+    }
+    let mut out = ch.period;
+    if ch.gliss_funk & 0x0F != 0 {
+        let base = usize::from(ch.finetune).saturating_mul(36);
+        let idx = (0..36usize)
+            .find(|&i| out >= table(base.saturating_add(i)))
+            .unwrap_or(35);
+        out = table(base.saturating_add(idx));
+    }
+    ch.reg_period = out;
+}
+
+/// A vibrato or tremolo waveform's value at `pos`, the routine's way: the
+/// sine, a ramp signed by `ramp_sign`'s top bit, or a square.
+fn wave(kind: u8, pos: u8, ramp_sign: u8) -> u8 {
+    let at = (pos >> 2) & 0x1F;
+    match kind & 3 {
+        0 => SINE.get(usize::from(at)).copied().unwrap_or(0),
+        1 => {
+            let ramp = at << 3;
+            if ramp_sign & 0x80 == 0 { ramp } else { !ramp }
+        }
+        _ => 255,
+    }
+}
+
+/// `value` times `depth`, over 2 to the `shift`.
+fn scaled(value: u8, depth: u8, shift: u32) -> u16 {
+    u16::from(value).saturating_mul(u16::from(depth & 0x0F)) >> shift
+}
+
+/// The routine's `mt_Vibrato2`.
+fn vibrato(ch: &mut Channel) {
+    let delta = scaled(wave(ch.wave_control, ch.vib_pos, ch.vib_pos), ch.vib_cmd, 7);
+    ch.reg_period = if ch.vib_pos & 0x80 == 0 {
+        ch.period.wrapping_add(delta)
+    } else {
+        ch.period.wrapping_sub(delta)
+    };
+    ch.vib_pos = ch.vib_pos.wrapping_add((ch.vib_cmd >> 2) & 0x3C);
+}
+
+/// The routine's `mt_Tremolo2`; its ramp is signed by the vibrato's
+/// position, as ProTracker's is.
+fn tremolo(ch: &mut Channel) {
+    let delta = scaled(
+        wave(ch.wave_control >> 4, ch.trem_pos, ch.vib_pos),
+        ch.trem_cmd,
+        6,
+    );
+    let volume = i32::from(ch.volume);
+    let shaken = if ch.trem_pos & 0x80 == 0 {
+        volume.saturating_add(i32::from(delta))
+    } else {
+        volume.saturating_sub(i32::from(delta))
+    };
+    ch.reg_volume = u8::try_from(shaken.clamp(0, 64)).unwrap_or(0);
+    ch.trem_pos = ch.trem_pos.wrapping_add((ch.trem_cmd >> 2) & 0x3C);
+}
+
+/// The new speed and depth nibbles of a vibrato or tremolo command, each
+/// kept from `old` when the parameter's is 0.
+const fn merged(old: u8, param: u8) -> u8 {
+    let speed = if param & 0xF0 == 0 {
+        old & 0xF0
+    } else {
+        param & 0xF0
+    };
+    let low = param & 0x0F;
+    let depth = if low == 0 { old & 0x0F } else { param & 0x0F };
+    speed | depth
+}
+
+/// The routine's `mt_VolumeSlide`, and fine slides by `up` or `down`.
+fn volume_up(ch: &mut Channel, by: u8) {
+    ch.volume = ch.volume.wrapping_add(by);
+    if signed_byte(ch.volume).wrapping_sub(64) >= 0 {
+        ch.volume = 64;
+    }
+    ch.reg_volume = ch.volume;
+}
+
+fn volume_down(ch: &mut Channel, by: u8) {
+    ch.volume = ch.volume.wrapping_sub(by);
+    if signed_byte(ch.volume) < 0 {
+        ch.volume = 0;
+    }
+    ch.reg_volume = ch.volume;
+}
+
+fn volume_slide(ch: &mut Channel) {
+    let (x, y) = (ch.param() >> 4, ch.param() & 0x0F);
+    if x == 0 {
+        volume_down(ch, y);
+    } else {
+        volume_up(ch, x);
+    }
+}
+
+/// The routine's `mt_Arpeggio`, on tick `counter` of the row.
+fn arpeggio(ch: &mut Channel, counter: u32) {
+    let step = match counter % 3 {
+        0 => {
+            ch.reg_period = ch.period;
+            return;
+        }
+        1 => usize::from(ch.param() >> 4),
+        _ => usize::from(ch.param() & 0x0F),
+    };
+    let base = usize::from(ch.finetune).saturating_mul(36);
+    if let Some(i) = (0..37usize).find(|&i| ch.period >= table(base.saturating_add(i))) {
+        ch.reg_period = table(base.saturating_add(i).saturating_add(step));
+    }
+}
+
+/// The routine's `mt_SampleOffset`.
+fn sample_offset(ch: &mut Channel) {
+    if ch.param() != 0 {
+        ch.sample_offset = ch.param();
+    }
+    let words = u16::from(ch.sample_offset) << 7;
+    if signed(words) >= signed(ch.length) {
+        ch.length = 1;
+    } else {
+        ch.length = ch.length.wrapping_sub(words);
+        ch.start = ch
+            .start
+            .saturating_add(usize::from(words).saturating_mul(2));
+    }
+}
+
+/// The routine's `mt_E_Commands`, on tick `counter` of the row.
+fn e_command(ch: &mut Channel, shared: &mut Shared<'_>, counter: u32) {
+    let (x, y) = (ch.param() >> 4, ch.param() & 0x0F);
+    match x {
+        0x0 => *shared.led = y & 1 == 0,
+        0x1 if counter == 0 => {
+            *shared.low_mask = 0x0F;
+            porta_up(ch, shared);
+        }
+        0x2 if counter == 0 => {
+            *shared.low_mask = 0x0F;
+            porta_down(ch, shared);
+        }
+        0x3 => ch.gliss_funk = (ch.gliss_funk & 0xF0) | y,
+        0x4 => ch.wave_control = (ch.wave_control & 0xF0) | y,
+        0x5 => ch.finetune = y,
+        0x7 => ch.wave_control = (ch.wave_control & 0x0F) | (y << 4),
+        0x9 if y != 0 => {
+            let due = if counter == 0 {
+                low12(ch.note) == 0
+            } else {
+                counter.checked_rem(u32::from(y)) == Some(0)
+            };
+            if due {
+                ch.restart();
+                ch.reg_period = ch.period;
+            }
+        }
+        0xA if counter == 0 => volume_up(ch, y),
+        0xB if counter == 0 => volume_down(ch, y),
+        0xC if counter == u32::from(y) => {
+            ch.volume = 0;
+            ch.reg_volume = 0;
+        }
+        0xD if counter == u32::from(y) && ch.note != 0 => {
+            ch.restart();
+            ch.reg_period = ch.period;
+        }
+        0xF if counter == 0 => {
+            ch.gliss_funk = (ch.gliss_funk & 0x0F) | (y << 4);
+            if y != 0 {
+                update_funk(ch, shared);
+            }
+        }
+        // `E6x` and `EEx` are the song's order, which the walk follows.
+        _ => {}
+    }
+}
+
+/// The routine's `mt_CheckMoreEfx`: a row's first-tick effects.
+fn check_more_efx(ch: &mut Channel, shared: &mut Shared<'_>) {
+    update_funk(ch, shared);
+    match ch.effect() {
+        0x9 => sample_offset(ch),
+        0xE => e_command(ch, shared, 0),
+        0xC => {
+            ch.volume = ch.param().min(64);
+            ch.reg_volume = ch.volume;
+        }
+        // Jumps, breaks and speed are the song's order.
+        0xB | 0xD | 0xF => {}
+        _ => ch.per_nop(),
+    }
+}
+
+/// The routine's `mt_CheckEfx`: every other tick's effects, `counter` the
+/// tick of the row (0 on a delayed row's repeats).
+fn check_efx(ch: &mut Channel, shared: &mut Shared<'_>, counter: u32) {
+    update_funk(ch, shared);
+    if low12(ch.cmd) == 0 {
+        ch.per_nop();
+        return;
+    }
+    match ch.effect() {
+        0x0 => arpeggio(ch, counter),
+        0x1 => porta_up(ch, shared),
+        0x2 => porta_down(ch, shared),
+        0x3 => {
+            if ch.param() != 0 {
+                ch.porta_speed = ch.param();
+                ch.cmd &= 0xFF00;
+            }
+            tone_porta(ch);
+        }
+        0x4 => {
+            if ch.param() != 0 {
+                ch.vib_cmd = merged(ch.vib_cmd, ch.param());
+            }
+            vibrato(ch);
+        }
+        0x5 => {
+            tone_porta(ch);
+            volume_slide(ch);
+        }
+        0x6 => {
+            vibrato(ch);
+            volume_slide(ch);
+        }
+        0xE => e_command(ch, shared, counter),
+        effect => {
+            ch.per_nop();
+            if effect == 0x7 {
+                if ch.param() != 0 {
+                    ch.trem_cmd = merged(ch.trem_cmd, ch.param());
+                }
+                tremolo(ch);
+            } else if effect == 0xA {
+                volume_slide(ch);
+            }
+        }
+    }
+}
+
+/// The routine's `mt_PlayVoice` and what follows it: a channel's cell on a
+/// row's first tick.
+fn play_voice(ch: &mut Channel, shared: &mut Shared<'_>, cell: &[u8]) {
+    if ch.note == 0 && ch.cmd == 0 {
+        ch.per_nop();
+    }
+    ch.note = u16_at(cell, 0).unwrap_or(0);
+    ch.cmd = u16_at(cell, 2).unwrap_or(0);
+    let number = ((ch.note >> 8) & 0xF0) | ((ch.cmd >> 12) & 0x0F);
+    if let Some(s) = usize::from(number)
+        .checked_sub(1)
+        .and_then(|n| shared.samples.get(n))
+    {
+        ch.start = s.start;
+        ch.length = s.length;
+        ch.finetune = s.finetune;
+        ch.volume = s.volume;
+        ch.replen = s.replen;
+        if s.repeat == 0 {
+            ch.loop_start = s.start;
+        } else {
+            ch.loop_start = s
+                .start
+                .saturating_add(usize::from(s.repeat).saturating_mul(2));
+            ch.length = s.repeat.wrapping_add(s.replen);
+        }
+        ch.wave_start = ch.loop_start;
+        ch.reg_volume = ch.volume;
+    }
+    let period = ch.note & 0x0FFF;
+    if period == 0 {
+        check_more_efx(ch, shared);
+        return;
+    }
+    match ch.effect() {
+        0xE if ch.param() >> 4 == 0x5 => ch.finetune = ch.param() & 0x0F,
+        0x3 | 0x5 => {
+            set_tone_porta(ch);
+            check_more_efx(ch, shared);
+            return;
+        }
+        0x9 => check_more_efx(ch, shared),
+        _ => {}
+    }
+    // The routine's `mt_SetPeriod`: the note at the sample's finetune.
+    let idx = (0..37usize).find(|&i| period >= table(i)).unwrap_or(37);
+    ch.period = table(
+        usize::from(ch.finetune)
+            .saturating_mul(36)
+            .saturating_add(idx),
+    );
+    if ch.cmd & 0x0FF0 != 0x0ED0 {
+        if ch.wave_control & 0x04 == 0 {
+            ch.vib_pos = 0;
+        }
+        if ch.wave_control & 0x40 == 0 {
+            ch.trem_pos = 0;
+        }
+        ch.restart();
+        ch.reg_period = ch.period;
+    }
+    check_more_efx(ch, shared);
 }
 
 /// A module being played.
@@ -102,13 +656,15 @@ struct Channel {
 pub struct Player {
     rate: f64,
     gain: f64,
-    instruments: Vec<Instrument>,
-    /// Periods for each finetune, -8 to 7, and each of the 36 notes.
-    periods: Vec<[u16; 36]>,
+    /// The module as the routine holds it in memory: each sample's first
+    /// four bytes cleared, and `EFx`'s inversions.
+    memory: Vec<i8>,
+    samples: Vec<Sample>,
     patterns: Vec<u8>,
     orders: Vec<u8>,
     row_bytes: usize,
     channels: Vec<Channel>,
+    low_mask: u8,
     speed: u32,
     tempo: u32,
     position: usize,
@@ -120,6 +676,8 @@ pub struct Player {
     frames_left: usize,
     carry: f64,
     seen: HashSet<(usize, usize)>,
+    loop_row: Vec<usize>,
+    loop_count: Vec<u8>,
     rows_played: usize,
     ended: bool,
     frames_played: u64,
@@ -179,41 +737,22 @@ impl Filter {
     }
 }
 
-/// An index into a sample from a position in it: never negative, and never
-/// beyond what `f64` holds exactly for a sample's length.
+/// An index from a position: never negative.
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
-    reason = "a position at or past 0 and below a sample's length"
+    reason = "a position at or past 0 and within a module's length"
 )]
 fn whole(pos: f64) -> usize {
     pos.max(0.0) as usize
 }
 
-/// `value` from 0 to 255 scaled by `depth` over `shift` bits, as ProTracker
-/// scales its vibrato and tremolo.
-fn scaled(value: u8, depth: u8, shift: u32) -> u16 {
-    u16::from(value).saturating_mul(u16::from(depth)) >> shift
-}
-
-/// The waveform's value at `pos`, 0 to 63, and whether it is the falling half.
-fn wave(kind: u8, pos: u8) -> (u8, bool) {
-    let p = pos & 0x3F;
-    let half = p & 0x20 != 0;
-    let at = p & 0x1F;
-    let value = match kind & 3 {
-        0 => SINE.get(usize::from(at)).copied().unwrap_or(0),
-        1 => {
-            let ramp = at.saturating_mul(8);
-            if half {
-                255u8.saturating_sub(ramp)
-            } else {
-                ramp
-            }
-        }
-        _ => 255,
-    };
-    (value, half)
+/// Bytes Paula plays for a length register. A length of 0 — an empty
+/// sample, or a loop of none — is silence here, as trackers treat it: Paula
+/// would read 65,536 words of whatever memory follows, which nothing in a
+/// module means.
+fn bytes_of(words: u16) -> usize {
+    usize::from(words).saturating_mul(2)
 }
 
 impl Player {
@@ -224,46 +763,30 @@ impl Player {
         if rate == 0 || m.orders.is_empty() || m.channels == 0 {
             return None;
         }
-        let instruments = m
+        let mut memory: Vec<i8> = bytes.iter().map(|&b| i8::from_ne_bytes([b])).collect();
+        let samples: Vec<Sample> = m
             .samples
             .iter()
-            .map(|s| {
-                let end = s.start.saturating_add(s.length).min(bytes.len());
-                let data: Vec<i8> = bytes
-                    .get(s.start.min(end)..end)
-                    .unwrap_or(&[])
-                    .iter()
-                    .map(|&b| i8::from_ne_bytes([b]))
-                    .collect();
-                let (at, len) = s.repeat;
-                let loop_end = at.saturating_add(len);
-                let looped = s.loops() && loop_end <= data.len() && at < loop_end;
-                Instrument {
-                    end: if looped { loop_end } else { data.len() },
-                    loop_start: looped.then_some(at),
-                    data,
-                    volume: s.volume,
-                    finetune: s.finetune,
+            .enumerate()
+            .map(|(i, s)| {
+                let at = 20usize.saturating_add(i.saturating_mul(30));
+                let word = |off: usize| u16_at(bytes, at.saturating_add(off)).unwrap_or(0);
+                Sample {
+                    start: s.start,
+                    length: word(22),
+                    finetune: u8_at(bytes, at.saturating_add(24)).unwrap_or(0) & 0x0F,
+                    volume: u8_at(bytes, at.saturating_add(25)).unwrap_or(0),
+                    repeat: word(26),
+                    replen: word(28),
                 }
             })
             .collect();
-        let periods = (-8i8..8)
-            .map(|ft| {
-                let mut row = [0u16; 36];
-                for (out, &p) in row.iter_mut().zip(NOTES.iter()) {
-                    let tuned = f64::from(p) * (-f64::from(ft) / 96.0).exp2();
-                    // 100 to 1,000: a period always fits.
-                    #[allow(
-                        clippy::cast_possible_truncation,
-                        clippy::cast_sign_loss,
-                        reason = "a period between 100 and 1,000"
-                    )]
-                    let rounded = tuned.round() as u16;
-                    *out = rounded;
-                }
-                row
-            })
-            .collect();
+        // As the routine starts: each sample's first long cleared.
+        for s in &samples {
+            for b in memory.iter_mut().skip(s.start).take(4) {
+                *b = 0;
+            }
+        }
         let row_bytes = m.channels.saturating_mul(4);
         let per_side = m.channels.div_ceil(2).max(1);
         #[allow(clippy::cast_precision_loss, reason = "a channel count")]
@@ -271,12 +794,13 @@ impl Player {
         let mut player = Self {
             rate: f64::from(rate),
             gain,
-            instruments,
-            periods,
+            memory,
+            samples,
             patterns: bytes.get(1084..).unwrap_or(&[]).to_vec(),
             orders: m.orders.clone(),
             row_bytes,
             channels: vec![Channel::default(); m.channels],
+            low_mask: 0,
             speed: 6,
             tempo: 125,
             position: 0,
@@ -287,6 +811,8 @@ impl Player {
             frames_left: 0,
             carry: 0.0,
             seen: HashSet::new(),
+            loop_row: vec![0; m.channels],
+            loop_count: vec![0; m.channels],
             rows_played: 0,
             ended: false,
             frames_played: 0,
@@ -317,6 +843,31 @@ impl Player {
         self.ended
     }
 
+    /// Each channel as this tick begins.
+    #[must_use]
+    pub fn voices(&self) -> Vec<Voice> {
+        self.channels
+            .iter()
+            .map(|ch| Voice {
+                period: ch.reg_period,
+                volume: ch.reg_volume.min(64),
+                started: ch.started,
+                start: ch.started_at,
+                then: (ch.reg_start, ch.reg_length),
+            })
+            .collect()
+    }
+
+    /// Move to the next tick without rendering this one; false, staying
+    /// where it is, at the song's end.
+    pub fn skip_tick(&mut self) -> bool {
+        if self.ended {
+            return false;
+        }
+        self.next_tick();
+        !self.ended
+    }
+
     /// Render up to `out.len() / 2` frames of interleaved left and right
     /// into `out`; how many were rendered, fewer only at the song's end.
     pub fn render(&mut self, out: &mut [i16]) -> usize {
@@ -344,36 +895,34 @@ impl Player {
     fn mix(&mut self) -> (i16, i16) {
         let (mut left, mut right) = (0.0f64, 0.0f64);
         for (i, ch) in self.channels.iter_mut().enumerate() {
-            if !ch.playing || ch.out_period == 0 {
+            if !ch.playing || ch.reg_period == 0 || ch.block_bytes == 0 {
                 continue;
             }
-            let Some(ins) = ch.instrument.and_then(|n| self.instruments.get(n)) else {
-                continue;
-            };
-            let Some(&sample) = ins.data.get(whole(ch.pos)) else {
-                ch.playing = false;
-                continue;
-            };
-            let value = f64::from(sample) * f64::from(ch.out_volume);
+            let at = ch.block_start.saturating_add(whole(ch.pos));
+            let sample = self.memory.get(at).copied().unwrap_or(0);
+            let value = f64::from(sample) * f64::from(ch.reg_volume.min(64));
             // Channels 1 and 4 left, 2 and 3 right, and on in fours.
             if matches!(i % 4, 0 | 3) {
                 left += value;
             } else {
                 right += value;
             }
-            ch.pos += PAULA_CLOCK / f64::from(ch.out_period) / self.rate;
-            #[allow(clippy::cast_precision_loss, reason = "a sample's length")]
-            let end = ins.end as f64;
-            if ch.pos >= end {
-                match ins.loop_start {
-                    #[allow(clippy::cast_precision_loss, reason = "a sample's length")]
-                    Some(start) => {
-                        let start = start as f64;
-                        let len = end - start;
-                        ch.pos = start + (ch.pos - end) % len;
-                    }
-                    None => ch.playing = false,
+            ch.pos += PAULA_CLOCK / f64::from(ch.reg_period) / self.rate;
+            #[allow(clippy::cast_precision_loss, reason = "a block's length")]
+            let mut end = ch.block_bytes as f64;
+            // At the block's end Paula reloads its registers: the loop.
+            while ch.pos >= end {
+                ch.pos -= end;
+                ch.block_start = ch.reg_start;
+                ch.block_bytes = bytes_of(ch.reg_length);
+                if ch.block_bytes == 0 {
+                    // A loop of nothing: silence until the next note.
+                    ch.pos = 0.0;
+                    break;
                 }
+                #[allow(clippy::cast_precision_loss, reason = "a block's length")]
+                let next = ch.block_bytes as f64;
+                end = next;
             }
         }
         #[allow(
@@ -389,9 +938,47 @@ impl Player {
         )
     }
 
+    /// Run `f` on channel `c` with what every channel shares.
+    fn with_channel(&mut self, c: usize, f: impl FnOnce(&mut Channel, &mut Shared<'_>)) {
+        let Some(ch) = self.channels.get_mut(c) else {
+            return;
+        };
+        let mut shared = Shared {
+            memory: &mut self.memory,
+            samples: &self.samples,
+            low_mask: &mut self.low_mask,
+            led: &mut self.led,
+        };
+        f(ch, &mut shared);
+    }
+
+    /// Paula starts what each channel restarted on this tick; and, on a
+    /// row's first tick, the routine's `mt_SetDMA` sets every channel's
+    /// registers to its loop.
+    fn start_dma(&mut self, row: bool) {
+        for ch in &mut self.channels {
+            if ch.restart {
+                ch.restart = false;
+                ch.playing = true;
+                ch.block_start = ch.reg_start;
+                ch.block_bytes = bytes_of(ch.reg_length);
+                ch.pos = 0.0;
+                ch.reg_start = ch.loop_start;
+                ch.reg_length = ch.replen;
+            }
+            if row {
+                ch.reg_start = ch.loop_start;
+                ch.reg_length = ch.replen;
+            }
+        }
+    }
+
     /// The tick after this one: the next of this row, or the next row's
     /// first.
     fn next_tick(&mut self) {
+        for ch in &mut self.channels {
+            ch.started = false;
+        }
         self.tick = self.tick.saturating_add(1);
         if self.tick >= self.ticks_in_row {
             (self.position, self.row) = self.next;
@@ -401,7 +988,11 @@ impl Player {
                 return;
             }
         } else {
-            self.tick_effects();
+            let counter = self.tick.checked_rem(self.speed.max(1)).unwrap_or(0);
+            for c in 0..self.channels.len() {
+                self.with_channel(c, |ch, shared| check_efx(ch, shared, counter));
+            }
+            self.start_dma(false);
         }
         self.start_tick();
     }
@@ -415,75 +1006,15 @@ impl Player {
         self.frames_left = whole(frames);
     }
 
-    /// The period of note `idx` at `finetune`.
-    fn period_of(&self, idx: usize, finetune: i8) -> Option<u16> {
-        let ft = usize::try_from(i16::from(finetune).saturating_add(8)).ok()?;
-        self.periods.get(ft)?.get(idx).copied()
-    }
-
-    /// The note a finetune-0 period names, as ProTracker finds it: the first
-    /// of its periods at or below it.
-    fn note_of(&self, period: u16, finetune: i8) -> Option<usize> {
-        let ft = usize::try_from(i16::from(finetune).saturating_add(8)).ok()?;
-        self.periods.get(ft)?.iter().position(|&p| p <= period)
-    }
-
-    /// `period`, written for finetune 0, at `finetune`.
-    fn tuned(&self, period: u16, finetune: i8) -> u16 {
-        NOTES
-            .iter()
-            .position(|&p| p <= period)
-            .and_then(|idx| self.period_of(idx, finetune))
-            .unwrap_or(period)
-    }
-
-    /// Start channel `c`'s note at `period`.
-    fn trigger(&mut self, c: usize, period: u16) {
-        let Some(ch) = self.channels.get_mut(c) else {
-            return;
-        };
-        ch.period = period;
-        ch.out_period = period;
-        ch.pos = 0.0;
-        ch.playing = ch.instrument.is_some();
-        if ch.vib_wave & 4 == 0 {
-            ch.vib_pos = 0;
-        }
-        if ch.trem_wave & 4 == 0 {
-            ch.trem_pos = 0;
-        }
-        if ch.effect == 0x9 {
-            let ins = ch.instrument.and_then(|n| self.instruments.get(n));
-            let offset = usize::from(ch.offset).saturating_mul(256);
-            match ins {
-                Some(i) if offset < i.data.len() => {
-                    #[allow(clippy::cast_precision_loss, reason = "a sample's length")]
-                    let at = offset as f64;
-                    ch.pos = at;
-                }
-                Some(i) => match i.loop_start {
-                    #[allow(clippy::cast_precision_loss, reason = "a sample's length")]
-                    Some(start) => ch.pos = start as f64,
-                    None => ch.playing = false,
-                },
-                None => {}
-            }
-        }
-    }
-
-    /// A row's first tick: its notes, instruments and first-tick effects,
-    /// and which row comes after it. Ends the song at the end of the order
-    /// list or at a row played before.
-    #[allow(
-        clippy::too_many_lines,
-        reason = "every first-tick effect, in ProTracker's order"
-    )]
+    /// A row's first tick: each channel's cell as the routine plays it, and
+    /// which row comes after, as the walk orders it. Ends the song at the
+    /// end of the order list or at a row played before.
     fn begin_row(&mut self) {
         let Some(&pattern) = self.orders.get(self.position) else {
             self.ended = true;
             return;
         };
-        let counting = self.channels.iter().any(|c| c.loop_count > 0);
+        let counting = self.loop_count.iter().any(|&c| c > 0);
         if self.rows_played >= MAX_ROWS
             || (!counting && !self.seen.insert((self.position, self.row)))
         {
@@ -502,84 +1033,13 @@ impl Player {
             .to_vec();
         let (mut jump, mut breaks, mut delay) = (None, None, 0u32);
         let mut loop_to = None;
-        for c in 0..self.channels.len() {
-            let base = c.saturating_mul(4);
-            let b0 = u8_at(&cells, base).unwrap_or(0);
-            let b2 = u8_at(&cells, base.saturating_add(2)).unwrap_or(0);
-            let number = (b0 & 0xF0) | (b2 >> 4);
-            let period = u16_at(&cells, base).unwrap_or(0) & 0x0FFF;
-            let effect = b2 & 0x0F;
-            let param = u8_at(&cells, base.saturating_add(3)).unwrap_or(0);
+        for (c, cell) in cells.chunks_exact(4).enumerate() {
+            self.with_channel(c, |ch, shared| play_voice(ch, shared, cell));
+            let effect = u8_at(cell, 2).unwrap_or(0) & 0x0F;
+            let param = u8_at(cell, 3).unwrap_or(0);
             let (x, y) = (param >> 4, param & 0x0F);
-
-            let instrument = usize::from(number)
-                .checked_sub(1)
-                .and_then(|n| self.instruments.get(n).map(|i| (n, i.volume, i.finetune)));
-            let Some(ch) = self.channels.get_mut(c) else {
-                continue;
-            };
-            // The last effect's vibrato and tremolo leave the period and
-            // volume they changed.
-            ch.out_period = ch.period;
-            ch.out_volume = ch.volume;
-            ch.effect = effect;
-            ch.param = param;
-            // A delayed note the last row's speed never reached is dropped.
-            ch.delayed = None;
-            if let Some((n, volume, finetune)) = instrument {
-                ch.instrument = Some(n);
-                ch.volume = volume;
-                ch.out_volume = volume;
-                ch.finetune = finetune;
-            }
-            if effect == 0xE && x == 0x5 {
-                ch.finetune = i8::try_from(y)
-                    .unwrap_or(0)
-                    .wrapping_sub(if y > 7 { 16 } else { 0 });
-            }
-            if effect == 0x9 && param != 0 {
-                ch.offset = param;
-            }
-            let finetune = ch.finetune;
-            if period != 0 {
-                let tuned = self.tuned(period, finetune);
-                let Some(ch) = self.channels.get_mut(c) else {
-                    continue;
-                };
-                if matches!(effect, 0x3 | 0x5) {
-                    ch.porta_target = tuned;
-                } else if effect == 0xE && x == 0xD && y > 0 {
-                    ch.delayed = Some((tuned, u32::from(y)));
-                } else {
-                    self.trigger(c, tuned);
-                }
-            }
-            let Some(ch) = self.channels.get_mut(c) else {
-                continue;
-            };
             match effect {
-                0x3 if param != 0 => ch.porta_speed = param,
-                0x4 => {
-                    if x != 0 {
-                        ch.vib_speed = x;
-                    }
-                    if y != 0 {
-                        ch.vib_depth = y;
-                    }
-                }
-                0x7 => {
-                    if x != 0 {
-                        ch.trem_speed = x;
-                    }
-                    if y != 0 {
-                        ch.trem_depth = y;
-                    }
-                }
                 0xB => jump = Some(usize::from(param)),
-                0xC => {
-                    ch.volume = param.min(64);
-                    ch.out_volume = ch.volume;
-                }
                 0xD => {
                     // Two decimal digits, not a byte.
                     let target = usize::from(x)
@@ -587,31 +1047,26 @@ impl Player {
                         .saturating_add(usize::from(y));
                     breaks = Some(if target < ROWS { target } else { 0 });
                 }
-                0xE => match x {
-                    0x0 => self.led = y == 0,
-                    0x1 => ch.period = ch.period.saturating_sub(u16::from(y)).max(PERIOD_MIN),
-                    0x2 => ch.period = ch.period.saturating_add(u16::from(y)).min(PERIOD_MAX),
-                    0x4 => ch.vib_wave = y,
-                    0x6 => {
-                        if y == 0 {
-                            ch.loop_row = self.row;
-                        } else if ch.loop_count == 0 {
-                            ch.loop_count = y;
-                            loop_to = Some(ch.loop_row);
+                0xE if x == 0x6 => {
+                    if y == 0 {
+                        if let Some(r) = self.loop_row.get_mut(c) {
+                            *r = self.row;
+                        }
+                    } else if let (Some(count), Some(&from)) =
+                        (self.loop_count.get_mut(c), self.loop_row.get(c))
+                    {
+                        if *count == 0 {
+                            *count = y;
+                            loop_to = Some(from);
                         } else {
-                            ch.loop_count = ch.loop_count.saturating_sub(1);
-                            if ch.loop_count > 0 {
-                                loop_to = Some(ch.loop_row);
+                            *count = count.saturating_sub(1);
+                            if *count > 0 {
+                                loop_to = Some(from);
                             }
                         }
                     }
-                    0x7 => ch.trem_wave = y,
-                    0xA => ch.volume = ch.volume.saturating_add(y).min(64),
-                    0xB => ch.volume = ch.volume.saturating_sub(y),
-                    0xC if y == 0 => ch.volume = 0,
-                    0xE => delay = u32::from(y),
-                    _ => {}
-                },
+                }
+                0xE if x == 0xE => delay = u32::from(y),
                 // `F00` sets nothing, as the walk passes it over.
                 0xF if param > 0 => {
                     if param < 0x20 {
@@ -622,16 +1077,8 @@ impl Player {
                 }
                 _ => {}
             }
-            if let Some(ch) = self.channels.get_mut(c) {
-                if matches!(effect, 0xE) && matches!(x, 0x1 | 0x2 | 0xA | 0xB | 0xC) {
-                    ch.out_period = ch.period;
-                    ch.out_volume = ch.volume;
-                }
-                if effect == 0x0 && param != 0 {
-                    ch.out_period = ch.period;
-                }
-            }
         }
+        self.start_dma(true);
         self.ticks_in_row = self.speed.max(1).saturating_mul(delay.saturating_add(1));
         self.next = if let Some(r) = loop_to {
             (self.position, r)
@@ -649,103 +1096,6 @@ impl Player {
                 }
             }
         };
-    }
-
-    /// The effects that run on every tick after a row's first.
-    fn tick_effects(&mut self) {
-        let speed = self.speed.max(1);
-        let tick = self.tick;
-        let in_row = tick.checked_rem(speed).unwrap_or(0);
-        for c in 0..self.channels.len() {
-            let Some(ch) = self.channels.get(c) else {
-                continue;
-            };
-            let (effect, param) = (ch.effect, ch.param);
-            let (x, y) = (param >> 4, param & 0x0F);
-            if let Some((period, at)) = ch.delayed {
-                if in_row == at {
-                    if let Some(ch) = self.channels.get_mut(c) {
-                        ch.delayed = None;
-                    }
-                    self.trigger(c, period);
-                }
-            }
-            if effect == 0x0 && param != 0 {
-                let Some(ch) = self.channels.get(c) else {
-                    continue;
-                };
-                let step = match tick % 3 {
-                    1 => usize::from(x),
-                    2 => usize::from(y),
-                    _ => 0,
-                };
-                let (period, finetune) = (ch.period, ch.finetune);
-                let out = self
-                    .note_of(period, finetune)
-                    .and_then(|n| self.period_of(n.saturating_add(step).min(35), finetune))
-                    .unwrap_or(period);
-                if let Some(ch) = self.channels.get_mut(c) {
-                    ch.out_period = out;
-                }
-                continue;
-            }
-            if effect == 0xE && x == 0x9 && y > 0 && in_row.checked_rem(u32::from(y)) == Some(0) {
-                let period = self.channels.get(c).map_or(0, |ch| ch.period);
-                self.trigger(c, period);
-                continue;
-            }
-            let Some(ch) = self.channels.get_mut(c) else {
-                continue;
-            };
-            ch.out_period = ch.period;
-            ch.out_volume = ch.volume;
-            match effect {
-                0x1 => ch.period = ch.period.saturating_sub(u16::from(param)).max(PERIOD_MIN),
-                0x2 => ch.period = ch.period.saturating_add(u16::from(param)).min(PERIOD_MAX),
-                0x3 | 0x5 if ch.porta_target != 0 => {
-                    let s = u16::from(ch.porta_speed);
-                    ch.period = if ch.period < ch.porta_target {
-                        ch.period.saturating_add(s).min(ch.porta_target)
-                    } else {
-                        ch.period.saturating_sub(s).max(ch.porta_target)
-                    };
-                }
-                _ => {}
-            }
-            if matches!(effect, 0x5 | 0x6 | 0xA) {
-                ch.volume = if x > 0 {
-                    ch.volume.saturating_add(x).min(64)
-                } else {
-                    ch.volume.saturating_sub(y)
-                };
-            }
-            ch.out_period = ch.period;
-            ch.out_volume = ch.volume;
-            if matches!(effect, 0x4 | 0x6) {
-                let (v, falling) = wave(ch.vib_wave, ch.vib_pos);
-                let delta = scaled(v, ch.vib_depth, 7);
-                ch.out_period = if falling {
-                    ch.period.saturating_sub(delta)
-                } else {
-                    ch.period.saturating_add(delta)
-                };
-                ch.vib_pos = ch.vib_pos.wrapping_add(ch.vib_speed) & 0x3F;
-            }
-            if effect == 0x7 {
-                let (v, falling) = wave(ch.trem_wave, ch.trem_pos);
-                let delta = u8::try_from(scaled(v, ch.trem_depth, 6)).unwrap_or(u8::MAX);
-                ch.out_volume = if falling {
-                    ch.volume.saturating_sub(delta)
-                } else {
-                    ch.volume.saturating_add(delta).min(64)
-                };
-                ch.trem_pos = ch.trem_pos.wrapping_add(ch.trem_speed) & 0x3F;
-            }
-            if effect == 0xE && x == 0xC && in_row == u32::from(y) {
-                ch.volume = 0;
-                ch.out_volume = 0;
-            }
-        }
     }
 }
 
@@ -807,7 +1157,7 @@ mod tests {
     fn ticks(p: &mut Player, c: usize, n: usize) -> Vec<(u16, u8)> {
         let mut out = Vec::new();
         for _ in 0..n {
-            out.push((p.channels[c].out_period, p.channels[c].out_volume));
+            out.push((p.channels[c].reg_period, p.channels[c].reg_volume));
             let mut buf = vec![0i16; 2 * p.frames_left.max(1)];
             let frames = p.frames_left;
             p.render(&mut buf[..2 * frames]);
@@ -849,8 +1199,10 @@ mod tests {
 
     #[test]
     fn a_note_plays_at_paulas_rate_on_its_own_side() {
-        // Sample 1, 1,000 bytes, at C-2 on channel 1: 1,000 / 8,287 seconds
-        // on the left, nothing on the right; then the same on channel 2.
+        // Sample 1, 1,000 bytes, at C-2 on channel 1: 996 / 8,287 seconds
+        // on the left — the routine clears each sample's first four bytes
+        // when it starts — and nothing on the right; then the same on
+        // channel 2.
         for (ch, side) in [(0usize, 0usize), (1, 1), (2, 1), (3, 0)] {
             let bytes = module(&[(0, ch, (428, 1, 0, 0))]);
             let mut p = player(&bytes, 48_000);
@@ -862,7 +1214,7 @@ mod tests {
                 "channel {ch}"
             );
             let loud = heard.iter().filter(|&&v| v > 3000).count() as f64;
-            let expected = 1000.0 / (PAULA_CLOCK / 428.0) * 48_000.0;
+            let expected = 996.0 / (PAULA_CLOCK / 428.0) * 48_000.0;
             assert!(
                 (loud - expected).abs() < 15.0,
                 "channel {ch}: {loud} frames, {expected}"
@@ -878,7 +1230,7 @@ mod tests {
         p.render(&mut buf);
         let loud = buf.chunks_exact(2).filter(|f| f[0] > 3000).count() as f64;
         assert!(
-            (loud - 1000.0 / (PAULA_CLOCK / 214.0) * 48_000.0).abs() < 15.0,
+            (loud - 996.0 / (PAULA_CLOCK / 214.0) * 48_000.0).abs() < 15.0,
             "{loud}"
         );
     }
@@ -901,10 +1253,12 @@ mod tests {
             periods(&ticks(&mut p, 0, 6)),
             [428, 339, 285, 428, 339, 285]
         );
-        // Up by 2 a tick after the first, down by 3.
+        // Up by 2 a tick after the first — but the song's first slide moves
+        // by nothing, as the routine's slide mask starts at 0 — then down
+        // by 3.
         assert_eq!(
             periods(&ticks(&mut p, 0, 6)),
-            [428, 426, 424, 422, 420, 418]
+            [428, 428, 426, 424, 422, 420]
         );
         assert_eq!(
             periods(&ticks(&mut p, 0, 6)),
@@ -993,12 +1347,9 @@ mod tests {
             ticks(&mut p, 0, 1);
         }
         assert_eq!(playing, [false, false, false, true, true, true]);
-        // Two pages of 256 in, of sample 1's 1,000.
-        assert!(
-            p.channels[1].pos >= 512.0 && p.channels[1].pos < 520.0,
-            "{}",
-            p.channels[1].pos
-        );
+        // Two pages of 256 in, of sample 1's 1,000 — 500 words, from byte
+        // 2,108 of the file — with 244 words to play.
+        assert_eq!(p.voices()[1].start, Some((2108 + 512, 244)));
     }
 
     #[test]
@@ -1009,9 +1360,14 @@ mod tests {
         p.render(&mut buf);
         // Half a second on: the 64-byte loop still sounds on the left, the
         // 1,000-byte one-shot (0.12 seconds) is long over on the right.
-        assert!(buf[2 * 23_000] > 3000);
-        assert_eq!(buf[2 * 23_000 + 1], 0);
-        assert!(p.channels[0].playing && !p.channels[1].playing);
+        // The one-shot ends in a loop of its first word, which the routine
+        // cleared: silence.
+        // (The loop's first four bytes are cleared too, so the loudest of
+        // a stretch is taken, not one frame.)
+        let late = &buf[2 * 22_000..2 * 24_000];
+        assert!(late.chunks_exact(2).map(|f| f[0]).max().unwrap() > 3000);
+        assert!(late.chunks_exact(2).all(|f| f[1] == 0));
+        assert_eq!(p.voices()[1].then, (2108, 1));
     }
 
     #[test]
@@ -1022,11 +1378,24 @@ mod tests {
         let rise = |effect: u8, param: u8| {
             let bytes = module(&[(0, 0, (428, 2, effect, param))]);
             let mut p = player(&bytes, 48_000);
-            let mut buf = vec![0i16; 2 * 8];
+            // Past the first four bytes, which the routine clears.
+            let mut buf = vec![0i16; 2 * 40];
             p.render(&mut buf);
-            buf[2 * 4]
+            buf[2 * 30]
         };
         assert!(rise(0xE, 0x00) < rise(0xE, 0x01));
+    }
+
+    #[test]
+    fn an_empty_sample_is_silent() {
+        // Sample 3 has no length and no loop: Paula would read 65,536 words
+        // of whatever follows; a tracker plays nothing, and so does this.
+        let bytes = module(&[(0, 0, (428, 3, 0, 0))]);
+        let mut p = player(&bytes, 48_000);
+        assert!(p.voices()[0].started);
+        let mut buf = vec![0i16; 2 * 4800];
+        p.render(&mut buf);
+        assert!(buf.iter().all(|&v| v == 0));
     }
 
     #[test]

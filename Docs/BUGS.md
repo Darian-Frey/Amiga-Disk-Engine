@@ -12,6 +12,62 @@ Severity vocabulary: low | medium | high.
 
 ## Fixed
 
+### BUG-041 The song player's readings of ProTracker's edge cases were wrong or missing
+**Severity:** low
+**Status:** fixed
+**Found:** 2026-11-30, by ProTracker 2.1A's own replay routine run in FS-UAE (IMP-033). **Fixed** the same day.
+**Where:** [src/object/src/replay.rs](../src/object/src/replay.rs).
+
+**What is wrong.** Where F-033's player had to choose a reading it followed ProTracker's source as recalled, and some recollections were wrong or absent: an arpeggio past the last note held at B-3, where ProTracker reads on into the next finetune's table (C-2 arpeggiated up from period 120 plays 802 and 637); tone portamento found its note in its own finetune's table, where 2.1A steps 37 periods a finetune through tables of 36, and one note lower for a negative finetune; the song's first slide moved, where 2.1A's slide mask starts at 0 and moves it by nothing; `E9x` on a row's first tick with no note did not retrigger; and `E3x` glissando and `EFx` invert loop were not played at all.
+
+**What it costs.** Pitch and timbre a little off on modules that lean on these — few, and mostly sound effects.
+
+**Correct behaviour.** As ProTracker 2.1A's routine does each.
+
+**The fix.** Each is now the routine's, and each is a case in `protracker.rs`'s built modules, compared with the routine tick by tick. 2.1A's portamento stride and first slide are its own and are kept; later versions changed them (IMP-033).
+
+### BUG-040 The song player's samples did not play as Paula plays them
+**Severity:** medium
+**Status:** fixed
+**Found:** 2026-11-30, by ProTracker 2.1A's own replay routine run in FS-UAE (IMP-033). **Fixed** the same day.
+**Where:** [src/object/src/replay.rs](../src/object/src/replay.rs) — how a channel moves through its sample.
+
+**What is wrong.** A looping sample played to its loop's end and then its loop. That is right for a loop that starts later in the sample; a loop that starts at 0 makes ProTracker play the whole sample first, then the loop. An instrument given without a note did nothing until the next note, where Paula takes its loop when the sample now sounding next runs out, since the routine writes every channel's loop registers on every row. A sample offset past the sample's end stopped the note, where ProTracker plays a word of it. And the routine clears each sample's first four bytes when it starts — which is how a one-shot falls silent, looping on them — where the player kept them.
+
+**What it costs.** Samples with a loop from 0 cut short on their first pass — common in modules — and swapped instruments heard late; both audible.
+
+**Correct behaviour.** Paula's: a note starts the sample for its length, and when that runs out it reloads whatever location and length are in its registers.
+
+**The fix.** Each channel now plays a block and reloads from its registers, and the routine's writes to those registers are made where it makes them. The module is held as the routine holds it in memory, each sample's first long cleared. Checked tick by tick: every note's start and length and every channel's loop registers agree with the routine.
+
+### BUG-039 The song player rewrote Paula's period and volume where ProTracker leaves them
+**Severity:** medium
+**Status:** fixed
+**Found:** 2026-11-30, by ProTracker 2.1A's own replay routine run in FS-UAE (IMP-033). **Fixed** the same day.
+**Where:** [src/object/src/replay.rs](../src/object/src/replay.rs) `begin_row` and `tick_effects`, which reset the period and volume played on every row and tick.
+
+**What is wrong.** ProTracker writes Paula's period and volume registers only in some places, and a register keeps what was last written. The player reset both to the channel's own on every row and tick, so a vibrato's last swing was lost on a row of `E` commands (ProTracker holds 417 where the player played 428), and a tremolo's last level on a row with no effect (5 where the player played 32). And on an arpeggio's third tick it looked the period up in the note table, where ProTracker writes the period itself — after a fine slide, 808 where ProTracker plays 855.
+
+**What it costs.** Notes held at the wrong pitch or volume for a row after vibrato, tremolo or arpeggio — audible on many modules.
+
+**Correct behaviour.** Each register written where the routine writes it, and kept otherwise.
+
+**The fix.** The player keeps both registers apart from the channel's period and volume and writes them only where the routine does. Checked by the routine itself, tick by tick, on the built modules and the corpus.
+
+### BUG-038 Notes on any finetune but 0 played a period or two off
+**Severity:** medium
+**Status:** fixed
+**Found:** 2026-11-30, comparing the song player's period tables with ProTracker's own (IMP-033). **Fixed** the same day.
+**Where:** [src/object/src/replay.rs](../src/object/src/replay.rs) `Player::new`, which computed the tables.
+
+**What is wrong.** The player computed the periods for finetunes −8 to 7 by dividing finetune 0's by 2 to the power of an eighth of a semitone and rounding, and its documentation said ProTracker's tables round the same way. They do not: 229 of the 576 periods differ by one or two — ProTracker's were not made from finetune 0's rounded periods.
+
+**What it costs.** Every note of a finetuned sample slightly out of tune, by up to a fortieth of a semitone; and every slide and arpeggio from it measured against the wrong table.
+
+**Correct behaviour.** ProTracker's tables.
+
+**The fix.** The player holds ProTracker's tables, in the order its routine does — finetune 0 to 7, then −8 to −1, one after another, as BUG-041's arpeggio needs. `protracker.rs`'s built modules play 448 of the 576 periods through the routine and compare each.
+
 ### BUG-037 A partitioned disk's finding count in the window covers only its first partition
 **Severity:** low
 **Status:** fixed
