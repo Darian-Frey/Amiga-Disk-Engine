@@ -309,6 +309,346 @@ pub fn scan_with(bytes: &[u8], block_size: u32, table: &[Signature]) -> Vec<Hit>
     settle(raw_hits(bytes, block_size, table, 0), block_size)
 }
 
+/// A packer's tag: the four bytes a packed file of its begins with (F-040).
+#[derive(Debug, Clone, Copy)]
+pub struct PackerTag {
+    /// The tag.
+    pub magic: [u8; 4],
+    /// The tag as a person reads it: a version byte as `$NN`.
+    pub shown: &'static str,
+    /// The packer, where an independent source names the tag.
+    pub packer: Option<&'static str>,
+}
+
+/// The tags packed files begin with, found by measuring the corpus
+/// (F-040, 2026-11-30) rather than recalled — which is why they are a list
+/// of their own and not in [`SIGNATURES`]: they were measured as the first
+/// bytes of files, not as hits anywhere in a raw image, which is what a scan
+/// looks for.
+///
+/// A tag is here when at least 20 corpus files that ADE otherwise calls data
+/// begin with it; it starts with a letter and is otherwise letters, digits,
+/// `!` or `-`, or three of those and a version byte; and its files do not
+/// compress — over up to 40 of them, zlib saves less than 15% at the median,
+/// where everything the corpus holds that is not packed saves 17% or more.
+/// AMOS's `Am…` tags are not here: a bank is its own kind, packed or not.
+///
+/// A packer is named only where an independent source names the tag: temisu's
+/// *ancient* decompressor (its README and sources, read 2026-11-30) for
+/// Crunch-Mania, Pack-Ice, StoneCracker, the Imploder clones, Vice, JAM
+/// Packer and PowerPacker's `DXS9`; its README's RNC methods 1 and 2 beside
+/// the `RNC\x01` already in [`SIGNATURES`]. *ancient* also reads `TSM!` as
+/// Pack-Ice, but the corpus's `TSM!` files compress by 27%, so it is not
+/// here. Every other tag is shown as itself: what it is is known — packed —
+/// and not whose.
+pub const PACKER_TAGS: &[PackerTag] = &[
+    PackerTag {
+        magic: *b"ART4",
+        shown: "ART4",
+        packer: None,
+    },
+    PackerTag {
+        magic: *b"ATN!",
+        shown: "ATN!",
+        packer: Some("an Imploder clone"),
+    },
+    PackerTag {
+        magic: *b"BDPI",
+        shown: "BDPI",
+        packer: None,
+    },
+    PackerTag {
+        magic: *b"CDCR",
+        shown: "CDCR",
+        packer: None,
+    },
+    PackerTag {
+        magic: *b"CHFI",
+        shown: "CHFI",
+        packer: Some("an Imploder clone"),
+    },
+    PackerTag {
+        magic: *b"CMPR",
+        shown: "CMPR",
+        packer: None,
+    },
+    PackerTag {
+        magic: *b"CRND",
+        shown: "CRND",
+        packer: None,
+    },
+    PackerTag {
+        magic: *b"CRUN",
+        shown: "CRUN",
+        packer: None,
+    },
+    PackerTag {
+        magic: *b"CrM!",
+        shown: "CrM!",
+        packer: Some("Crunch-Mania"),
+    },
+    PackerTag {
+        magic: *b"CrM2",
+        shown: "CrM2",
+        packer: Some("Crunch-Mania, LZH mode"),
+    },
+    PackerTag {
+        magic: *b"DATA",
+        shown: "DATA",
+        packer: None,
+    },
+    PackerTag {
+        magic: *b"DTPE",
+        shown: "DTPE",
+        packer: None,
+    },
+    PackerTag {
+        magic: *b"DXS9",
+        shown: "DXS9",
+        packer: Some("a PowerPacker variant"),
+    },
+    PackerTag {
+        magic: *b"Dtpk",
+        shown: "Dtpk",
+        packer: None,
+    },
+    PackerTag {
+        magic: *b"EPFd",
+        shown: "EPFd",
+        packer: None,
+    },
+    PackerTag {
+        magic: *b"ESL!",
+        shown: "ESL!",
+        packer: None,
+    },
+    PackerTag {
+        magic: *b"FMTB",
+        shown: "FMTB",
+        packer: None,
+    },
+    PackerTag {
+        magic: *b"FMTC",
+        shown: "FMTC",
+        packer: None,
+    },
+    PackerTag {
+        magic: *b"FUCK",
+        shown: "FUCK",
+        packer: None,
+    },
+    PackerTag {
+        magic: *b"GSGB",
+        shown: "GSGB",
+        packer: None,
+    },
+    PackerTag {
+        magic: *b"ICE!",
+        shown: "ICE!",
+        packer: Some("Pack-Ice 2.31 or later"),
+    },
+    PackerTag {
+        magic: *b"Ice!",
+        shown: "Ice!",
+        packer: Some("Pack-Ice 2.0 to 2.20"),
+    },
+    PackerTag {
+        magic: *b"LR88",
+        shown: "LR88",
+        packer: None,
+    },
+    PackerTag {
+        magic: *b"LSD!",
+        shown: "LSD!",
+        packer: Some("JAM Packer"),
+    },
+    PackerTag {
+        magic: *b"LZDA",
+        shown: "LZDA",
+        packer: None,
+    },
+    PackerTag {
+        magic: *b"LZNP",
+        shown: "LZNP",
+        packer: None,
+    },
+    PackerTag {
+        magic: *b"LZWH",
+        shown: "LZWH",
+        packer: None,
+    },
+    PackerTag {
+        magic: *b"MCP\x11",
+        shown: "MCP $11",
+        packer: None,
+    },
+    PackerTag {
+        magic: *b"MCP\x14",
+        shown: "MCP $14",
+        packer: None,
+    },
+    PackerTag {
+        magic: *b"MDCS",
+        shown: "MDCS",
+        packer: None,
+    },
+    PackerTag {
+        magic: *b"MICK",
+        shown: "MICK",
+        packer: None,
+    },
+    PackerTag {
+        magic: *b"MLDC",
+        shown: "MLDC",
+        packer: None,
+    },
+    PackerTag {
+        magic: *b"NJMP",
+        shown: "NJMP",
+        packer: None,
+    },
+    PackerTag {
+        magic: *b"PAC\x01",
+        shown: "PAC $01",
+        packer: None,
+    },
+    PackerTag {
+        magic: *b"PACK",
+        shown: "PACK",
+        packer: None,
+    },
+    PackerTag {
+        magic: *b"PAK5",
+        shown: "PAK5",
+        packer: None,
+    },
+    PackerTag {
+        magic: *b"PAL!",
+        shown: "PAL!",
+        packer: None,
+    },
+    PackerTag {
+        magic: *b"PARA",
+        shown: "PARA",
+        packer: Some("an Imploder clone"),
+    },
+    PackerTag {
+        magic: *b"PCRH",
+        shown: "PCRH",
+        packer: None,
+    },
+    PackerTag {
+        magic: *b"PQ20",
+        shown: "PQ20",
+        packer: None,
+    },
+    PackerTag {
+        magic: *b"Pack",
+        shown: "Pack",
+        packer: None,
+    },
+    PackerTag {
+        magic: *b"Pckd",
+        shown: "Pckd",
+        packer: None,
+    },
+    PackerTag {
+        magic: *b"QPAK",
+        shown: "QPAK",
+        packer: None,
+    },
+    PackerTag {
+        magic: *b"RDC9",
+        shown: "RDC9",
+        packer: None,
+    },
+    PackerTag {
+        magic: *b"RNC\x02",
+        shown: "RNC $02",
+        packer: Some("RNC ProPack, method 2"),
+    },
+    PackerTag {
+        magic: *b"S300",
+        shown: "S300",
+        packer: Some("StoneCracker 3.00"),
+    },
+    PackerTag {
+        magic: *b"S404",
+        shown: "S404",
+        packer: Some("StoneCracker 4.10"),
+    },
+    PackerTag {
+        magic: *b"SLAM",
+        shown: "SLAM",
+        packer: None,
+    },
+    PackerTag {
+        magic: *b"TITS",
+        shown: "TITS",
+        packer: None,
+    },
+    PackerTag {
+        magic: *b"TPWM",
+        shown: "TPWM",
+        packer: None,
+    },
+    PackerTag {
+        magic: *b"UMBY",
+        shown: "UMBY",
+        packer: None,
+    },
+    PackerTag {
+        magic: *b"VAP-",
+        shown: "VAP-",
+        packer: None,
+    },
+    PackerTag {
+        magic: *b"ViS1",
+        shown: "ViS1",
+        packer: None,
+    },
+    PackerTag {
+        magic: *b"ViSL",
+        shown: "ViSL",
+        packer: None,
+    },
+    PackerTag {
+        magic: *b"Vic2",
+        shown: "Vic2",
+        packer: Some("Vice"),
+    },
+    PackerTag {
+        magic: *b"Vice",
+        shown: "Vice",
+        packer: Some("Vice"),
+    },
+    PackerTag {
+        magic: *b"WJSD",
+        shown: "WJSD",
+        packer: None,
+    },
+    PackerTag {
+        magic: *b"XP10",
+        shown: "XP10",
+        packer: None,
+    },
+    PackerTag {
+        magic: *b"XPKZ",
+        shown: "XPKZ",
+        packer: None,
+    },
+    PackerTag {
+        magic: *b"XX50",
+        shown: "XX50",
+        packer: None,
+    },
+    PackerTag {
+        magic: *b"arcD",
+        shown: "arcD",
+        packer: None,
+    },
+];
+
 /// The longest magic looked for: how far pieces must overlap for [`Pieces`].
 #[must_use]
 pub fn longest_magic() -> usize {
@@ -431,5 +771,37 @@ fn hit(offset: u64, block_size: u64, signature: &Signature) -> Hit {
         block: offset.checked_div(block_size).unwrap_or(0),
         name: signature.name,
         category: signature.category,
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::indexing_slicing, reason = "tests over four-byte tags")]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packer_tags_are_tags_and_each_says_itself() {
+        let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'!' || b == b'-';
+        let mut seen = std::collections::HashSet::new();
+        for t in PACKER_TAGS {
+            let m = t.magic;
+            assert!(m[0].is_ascii_alphabetic(), "{}", t.shown);
+            assert!(m[1..3].iter().all(|&b| ident(b)), "{}", t.shown);
+            let shown = if ident(m[3]) {
+                String::from_utf8_lossy(&m).into_owned()
+            } else {
+                assert!(m[3] < 0x20, "{}: a version byte", t.shown);
+                format!("{} ${:02X}", String::from_utf8_lossy(&m[..3]), m[3])
+            };
+            assert_eq!(t.shown, shown);
+            assert!(seen.insert(m), "{} twice", t.shown);
+            // Never a signature's: the two lists name different things.
+            assert!(
+                !SIGNATURES.iter().any(|s| m.starts_with(s.magic)),
+                "{} is a signature",
+                t.shown
+            );
+        }
+        assert_eq!(PACKER_TAGS.len(), 61);
     }
 }

@@ -578,11 +578,11 @@ The parser reads `RDSK`, the `PART` chain and a minimal `FSHD`/`LSEG`, and every
 **Effort:** S · **Phase:** 8
 **Acceptance:**
 - Music and pictures the signature list already knows — MED and OctaMED, AHX, GIF — are named as such, not data.
-- A Workbench 1.x `.info` file is named an icon; an IFF file of a type ADE does not read is named IFF with its type, and `AIFF` a sound.
+- A Workbench 1.x `.info` drawer record is said as one; an IFF file of a type ADE does not read is named IFF with its type, and `AIFF` a sound.
 - Packers found in the corpus are named, each only once the corpus shows its files are packed, and by the packer's name where the tag gives it.
 - AMOS banks are a kind of their own, with their type, name and image count in the Decoded tab.
 - No file named today is named differently; about 9,000 corpus files leave data, measured; every new kind code follows `ADE_FILE_DATA`.
-**Status:** In progress — asked for 2026-11-30; see ROADMAP §Phase 8. **Stage 1 delivered 2026-11-30**: 2,562 corpus files out of data — Workbench 1.x icons, IFF of 22 types, OctaMED modules, AIFF sounds — and none renamed; words that say which packer or IFF type in the tree and the Decoded tab; IFF a new kind after data.
+**Status:** In progress — asked for 2026-11-30; see ROADMAP §Phase 8. **Stage 1 delivered 2026-11-30**: IFF of 22 types, OctaMED modules and AIFF sounds out of data, and none renamed; words that say which packer or IFF type in the tree and the Decoded tab; IFF a new kind after data. **Stage 2 the same day**: 9,236 files packed, by 61 tags the corpus bears out, named by packer where an independent source names the tag. Workbench 1.x's drawer records, which Stage 1 called icons, are data said in words (BUG-042).
 **Notes:** Identifying only: nothing is unpacked, decoded or played that was not before. Decoding AMOS banks' pictures, playing AIFF and MED, and unpacking are later work. 75,998 of the corpus's 164,363 files are data today; most are games' own formats with nothing to name them by.
 
 ## Candidate features (uncommitted)

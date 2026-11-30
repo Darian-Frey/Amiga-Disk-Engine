@@ -8,11 +8,13 @@
 //! are measured, checked against a file-by-file comparison with the build
 //! before it, and written here.
 //!
-//! Measured 2026-11-30, Stage 1 against the build before it, file by file:
-//! 2,562 of the 164,363 files left data — 1,727 Workbench 1.x icons, 600
-//! IFF files of 22 types ADE does not read, 177 OctaMED modules and 58 AIFF
-//! sounds — and none named before changed kind. Local only; skips without
-//! the corpus.
+//! Measured 2026-11-30, each stage against the build before it, file by
+//! file. Stage 1: 835 of the 164,363 files left data — 600 IFF files of 22
+//! types ADE does not read, 177 OctaMED modules and 58 AIFF sounds — and
+//! 1,727 Workbench 1.x drawer records are said in words, kind data (first
+//! counted as icons: BUG-042). Stage 2: 9,236 more, packed, by 61 tags. In
+//! neither did a file named before change kind. Local only; skips without the
+//! corpus.
 
 #![allow(
     clippy::unwrap_used,
@@ -34,7 +36,7 @@ const EXPECTED: [(FileKind, usize); 20] = [
     (FileKind::Font, 4_046),
     (FileKind::Keymap, 1_391),
     (FileKind::Printer, 2_173),
-    (FileKind::Icon, 14_553),
+    (FileKind::Icon, 12_826),
     (FileKind::Picture, 5_019),
     (FileKind::Animation, 74),
     (FileKind::Sound, 2_660),
@@ -43,10 +45,10 @@ const EXPECTED: [(FileKind, usize); 20] = [
     (FileKind::Catalog, 1_860),
     (FileKind::Preferences, 1_927),
     (FileKind::Datatype, 101),
-    (FileKind::Packed, 9_018),
+    (FileKind::Packed, 18_254),
     (FileKind::Archive, 41),
     (FileKind::DiskImage, 2),
-    (FileKind::Data, 73_436),
+    (FileKind::Data, 65_927),
     (FileKind::Iff, 600),
 ];
 

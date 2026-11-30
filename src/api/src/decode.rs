@@ -227,17 +227,19 @@ pub fn file(name: &[u8], bytes: &[u8]) -> Result<Decoded, NotDecoded> {
     }
     // Named, though not decoded: say what it is (F-040).
     let what = identify(name, bytes);
-    if matches!(
-        what.kind,
-        FileKind::Music
-            | FileKind::Picture
-            | FileKind::Icon
-            | FileKind::Sound
-            | FileKind::Iff
-            | FileKind::Packed
-            | FileKind::Archive
-            | FileKind::DiskImage
-    ) {
+    if what.kind == FileKind::Data && what.words != FileKind::Data.name()
+        || matches!(
+            what.kind,
+            FileKind::Music
+                | FileKind::Picture
+                | FileKind::Icon
+                | FileKind::Sound
+                | FileKind::Iff
+                | FileKind::Packed
+                | FileKind::Archive
+                | FileKind::DiskImage
+        )
+    {
         return Err(NotDecoded(format!(
             "{}, which ADE names but does not decode yet. {DECODES}",
             what.words
@@ -992,14 +994,24 @@ mod tests {
             words(b"x", &[0xFF, 0xD8, 0xFF, 0xDA, 0, 0x27, 0xFF, 0xE2]).0,
             FileKind::Data
         );
-        // A Workbench 1.x icon, by its magic and its name.
-        let mut old = vec![0xF3, 0x4C, 0x00, 0x12];
-        old.extend([0; 40]);
+        // Workbench 1.x's record of a drawer: data, said in words — not an
+        // icon (BUG-042). Only a file called `.info` is one.
+        let mut old = vec![0xF3, 0x4C, 0x00, 0x12, 0, 0, 0x16, 0x97];
+        old.extend(b"ReadMe\nGame\n");
+        assert_eq!(
+            words(b".info", &old),
+            (FileKind::Data, "a Workbench 1.x drawer record".to_owned())
+        );
         assert_eq!(
             words(b"Disk.info", &old),
-            (FileKind::Icon, "a Workbench 1.x icon".to_owned())
+            (FileKind::Data, "data".to_owned())
         );
-        assert_eq!(words(b"Disk", &old).0, FileKind::Data, "not called .info");
+        assert!(
+            file(b".info", &old)
+                .unwrap_err()
+                .0
+                .starts_with("a Workbench 1.x drawer record, which ADE names")
+        );
         // IFF of any type, well formed; AIFF a sound.
         assert_eq!(
             words(b"zm", &form(*b"ECHO", &[1, 2, 3, 4], None)),
@@ -1049,6 +1061,34 @@ mod tests {
             e.0.starts_with("music (OctaMED module), which ADE names"),
             "{e}"
         );
+    }
+
+    #[test]
+    fn packers_the_corpus_shows_are_named_by_their_tag() {
+        let packed = |tag: &[u8]| {
+            // Binary after it, as packed data is: printable, it is text.
+            let mut b = tag.to_vec();
+            b.extend([0x00, 0x8F, 0x13].repeat(20));
+            identify(b"x", &b)
+        };
+        // Named where a source names the tag, and the tag said too.
+        assert_eq!(
+            packed(b"CrM!"),
+            Identified {
+                kind: FileKind::Packed,
+                words: "packed (Crunch-Mania; CrM!)".to_owned()
+            }
+        );
+        assert_eq!(
+            packed(b"RNC\x02").words,
+            "packed (RNC ProPack, method 2; RNC $02)"
+        );
+        // Otherwise by the tag alone, a version byte shown as a number.
+        assert_eq!(packed(b"TPWM").words, "packed (TPWM)");
+        assert_eq!(packed(b"PAC\x01").words, "packed (PAC $01)");
+        // Not a tag the corpus bears out: data.
+        assert_eq!(packed(b"TSM!").kind, FileKind::Data);
+        assert_eq!(packed(b"PAC\x02").kind, FileKind::Data);
     }
 
     #[test]
@@ -1214,7 +1254,8 @@ pub struct Identified {
 
 /// What a file is and how to say it. Everything [`kind`] named before
 /// F-040 is named as before; what was data may now be named by the
-/// signature list's music and pictures, as a Workbench 1.x icon, or as IFF
+/// signature list's music and pictures, as a Workbench 1.x drawer record (in
+/// words; its kind is data), or as IFF
 /// of its type.
 #[must_use]
 pub fn identify(name: &[u8], bytes: &[u8]) -> Identified {
@@ -1246,12 +1287,24 @@ pub fn identify(name: &[u8], bytes: &[u8]) -> Identified {
     Identified { kind, words }
 }
 
-/// What a file the cascade calls data may still be named (F-040 Stage 1):
-/// music and pictures the signature list knows, a Workbench 1.x icon, and an
-/// IFF file of any type. Asked only of what would otherwise be data, so it
+/// What a file the cascade calls data may still be named (F-040): packed by
+/// a packer the corpus shows (Stage 2); music and pictures the signature list
+/// knows, Workbench 1.x's drawer records (in words), and an IFF file of any
+/// type (Stage 1). Asked only of what would otherwise be data, so it
 /// can never rename what was named before.
 fn named_beyond_data(name: &[u8], bytes: &[u8]) -> Option<Identified> {
-    use ade_object::signature::{Category, SIGNATURES};
+    use ade_object::signature::{Category, PACKER_TAGS, SIGNATURES};
+    // Stage 2: the packers the corpus shows, named where a source names
+    // them, else by their tag.
+    if let Some(tag) = PACKER_TAGS.iter().find(|t| bytes.starts_with(&t.magic)) {
+        return Some(Identified {
+            kind: FileKind::Packed,
+            words: tag.packer.map_or_else(
+                || format!("packed ({})", tag.shown),
+                |p| format!("packed ({p}; {})", tag.shown),
+            ),
+        });
+    }
     for s in SIGNATURES.iter().filter(|s| bytes.starts_with(s.magic)) {
         // JPEG's three bytes start signed 16-bit data too — three of a
         // game's coordinate files in the corpus: a JPEG's next marker is an
@@ -1271,13 +1324,14 @@ fn named_beyond_data(name: &[u8], bytes: &[u8]) -> Option<Identified> {
             });
         }
     }
-    // Workbench 1.x's icons, before the `$E310` format Workbench 1.2 made
-    // ADE's icon reader's: named, not drawn — there is no source for their
-    // layout to check a reading against.
-    if bytes.starts_with(&[0xF3, 0x4C]) && name.to_ascii_lowercase().ends_with(b".info") {
+    // Workbench 1.x's record of a drawer — a file called `.info` in it,
+    // beginning `$F34C`, its files' names after a header (SPEC §What each
+    // file is). Not an icon, nor any other kind: data, said in words
+    // (BUG-042: Stage 1 first called it an icon).
+    if bytes.starts_with(&[0xF3, 0x4C]) && name.eq_ignore_ascii_case(b".info") {
         return Some(Identified {
-            kind: FileKind::Icon,
-            words: "a Workbench 1.x icon".to_owned(),
+            kind: FileKind::Data,
+            words: "a Workbench 1.x drawer record".to_owned(),
         });
     }
     let iff = iff_type(bytes)?;

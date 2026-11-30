@@ -12,6 +12,20 @@ Severity vocabulary: low | medium | high.
 
 ## Fixed
 
+### BUG-042 Workbench 1.x's drawer records were named as icons
+**Severity:** low
+**Status:** fixed
+**Found:** 2026-11-30, writing up F-040 Stage 2, by SPEC's own line on the format. **Fixed** the same day.
+**Where:** [src/api/src/decode.rs](../src/api/src/decode.rs) `named_beyond_data`.
+
+**What is wrong.** Stage 1 named every `$F34C` file called `.info` "a Workbench 1.x icon", of the icon kind — 1,727 corpus files. SPEC §What each file is already said what they are: Workbench 1.x's record of a drawer, a file called `.info` in it listing its files' names after a header (`ReadMe`, `10_10_Dinos` …). The survey and the plan read the magic and the name and did not read the line.
+
+**What it costs.** 1,727 files shown with the icon kind's theme icon and called icons, which they are not; and the window tried to decode each as one for the tree, which failed quietly.
+
+**Correct behaviour.** Data, as nothing else, but said in words: "a Workbench 1.x drawer record".
+
+**The fix.** The kind is data and the words say what it is, in the tree and the Decoded tab; only a file called `.info` — not `Disk.info` — is one. `kinds.rs` holds the icon count at 12,826, every icon ADE decodes.
+
 ### BUG-041 The song player's readings of ProTracker's edge cases were wrong or missing
 **Severity:** low
 **Status:** fixed

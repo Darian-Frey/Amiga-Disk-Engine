@@ -763,7 +763,7 @@ A place is written as the export labels it, `h<hunk>_<hex offset>`; boot code is
 
 ### What a file is (F-004)
 
-By content, in this order: empty; a Workbench icon (`$E310`); the IFF forms ADE reads — animation, picture, 8SVX sound, SMUS or a ProTracker module (music), FTXT (text), catalog, preferences, datatype; Intuition's preferences by name and size; a font or its contents file, a keymap, a printer driver; an executable, a library if named `.library`, `.device` or `.resource`; packed, an archive or a disk image by a signature at byte 0 (SPEC §Content signatures); text if nine in ten of the first 4 KB are printable and none is NUL; data. Files over 8 MB are data, unread. The older `$F34C` `.info` — Workbench 1.x's record of a drawer, listing its files' names — is data.
+By content, in this order: empty; a Workbench icon (`$E310`); the IFF forms ADE reads — animation, picture, 8SVX sound, SMUS or a ProTracker module (music), FTXT (text), catalog, preferences, datatype; Intuition's preferences by name and size; a font or its contents file, a keymap, a printer driver; an executable, a library if named `.library`, `.device` or `.resource`; packed, an archive or a disk image by a signature at byte 0 (SPEC §Content signatures); text if nine in ten of the first 4 KB are printable and none is NUL; data. Files over 8 MB are data, unread. **What would be data may still be named (F-040), and nothing named above is renamed by it:** packed, by a packer tag the corpus bears out (§Packer tags); music and pictures the signature list knows — MED and OctaMED, AHX, PNG, GIF, and JPEG when its next marker is a segment's; an IFF `FORM` of any other type, well formed — its length within the file, its type four printable characters with no leading space — as IFF of that type, `AIFF` as a sound. The older `$F34C` `.info` — Workbench 1.x's record of a drawer, listing its files' names after a header — stays data, said as "a Workbench 1.x drawer record" (BUG-042).
 
 ## Links
 
@@ -1083,6 +1083,24 @@ Mixed track types within one image are normal and are the signature of copy prot
 | `Deep Space` | 1 of 166 | no volume, as expected |
 
 This is what confirms the layout rather than merely fitting it: the arithmetic could be satisfied by a wrong reading, but a wrong reading does not produce a rootblock with a legible name at block 880. It also shows what the type mix means in practice — `Champ` is a disk protected by making exactly the track that matters unreadable to a plain reader.
+
+## Packer tags
+
+*Measured across the corpus on 2026-11-30 (F-040 Stage 2).* `ade_object::signature::PACKER_TAGS`: 61 four-byte tags packed files begin with, kept apart from the signatures below because they were measured as the first bytes of files, not as hits in a raw image. **A tag is listed when** at least 20 corpus files that would otherwise be data begin with it; it starts with a letter and is otherwise letters, digits, `!` or `-`, or three of those and a version byte; and its files do not compress — over up to 40 of them, zlib (level 9) on all but the first 16 bytes saves less than 15% at the median. Byte entropy was tried first and does not separate: byte-oriented LZ packers (`TPWM`, `LZNP`) sit at 6.7–7.0 bits a byte, and a rule that also accepted "declares a larger length near its start" admitted AMOS banks, whose headers are full of lengths. Compression does separate: the listed tags save 0–12%; the next tag down saves 17%, and every unpacked format the corpus holds — sprite banks, maps, MIDI, instruments, scripts — saves 25–95%. AMOS's `Am…` tags are left to Stage 3: a bank is its own kind, and many hold compacted pictures (`AmBk` saves 2%).
+
+**Named only where an independent source names the tag** — temisu's *ancient* decompressor, its README and sources read 2026-11-30: `CrM!` Crunch-Mania, `CrM2` Crunch-Mania's LZH mode; `ICE!` Pack-Ice 2.31 or later, `Ice!` Pack-Ice 2.0 to 2.20; `S300` StoneCracker 3.00, `S404` StoneCracker 4.10; `CHFI`, `PARA` and `ATN!` Imploder clones; `Vic2` and `Vice` the Vice compressor; `LSD!` JAM Packer; `DXS9` a PowerPacker variant; and `RNC\x02` RNC ProPack's method 2, beside the method 1 below. *ancient* also reads `TSM!` as Pack-Ice; the corpus's 147 `TSM!` files compress by 27%, so the tag is not listed. Every other tag is shown as itself — "packed (`TPWM`)": that it is packed is measured, whose packer is not.
+
+| tag | files | named |
+|---|---|---|
+| `CrM2` | 1,016 | Crunch-Mania, LZH mode |
+| `LZNP` | 832 | — |
+| `TPWM` | 828 | — |
+| `RNC\x02` | 674 | RNC ProPack, method 2 |
+| `CrM!` | 310 | Crunch-Mania |
+| `PCRH` | 282 | — |
+| `PACK`, `PAC\x01`, `Dtpk`, `Vic2`, `ICE!`, `CHFI`, `CRUN`, `PQ20`, `MCP\x14` … | 228–189 each | as above where named |
+
+9,236 files in all, which the cascade called data before.
 
 ## Content signatures
 
